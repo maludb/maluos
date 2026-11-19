@@ -125,5 +125,21 @@ C._save(st)
 ok(oct(os.stat(C.STATE).st_mode & 0o777) == "0o600" and C._state().get("seen"), "what the collectors remember is one 0600 file")
 ok(len(json.dumps({"security": s2})) < 4000, f"the security part is small ({len(json.dumps(s2))} bytes)")
 
+print("== the certificates of this host's own listeners")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packages/maluos-firstboot/lib"))
+import maluos_tls
+crt, key, gconf = os.path.join(D, "gw.crt"), os.path.join(D, "gw.key"), os.path.join(D, "gateway.yaml")
+maluos_tls.self_signed(crt, key, names=["gw.example.test"], addresses=["127.0.0.1"], days=45)
+open(gconf, "w").write(f"tcp: {{enabled: true, host: 0.0.0.0, port: 11435, tls: {{enabled: true, cert: {crt}, key: {key}}}}}\n")
+ok(C.certificates(gconf) == [{"name": "gateway", "port": 11435, "days": 44}], "the gateway's listener with TLS on: its name, port and days left (no subject, no key)")
+open(gconf, "w").write(f"tcp: {{enabled: true, host: 0.0.0.0, port: 11435, tls: {{enabled: false, cert: {crt}}}}}\n")
+ok(C.certificates(gconf) == [], "TLS off: nothing reported")
+open(gconf, "w").write(f"tcp: {{enabled: false, tls: {{enabled: true, cert: {crt}}}}}\n")
+ok(C.certificates(gconf) == [] and C.certificates(os.path.join(D, "absent.yaml")) == [], "the listener off, or no gateway on this host: nothing reported")
+open(gconf, "w").write(f"tcp: {{enabled: true, port: 11435, tls: {{enabled: true, cert: {D}/missing.crt}}}}\n")
+ok(C.certificates(gconf) == [{"name": "gateway", "port": 11435, "days": None}], "a certificate that cannot be read is reported with no days, so the check can say so")
+ok(maluos_tls.describe(crt)["days_left"] == 44 and maluos_tls.describe(crt)["self_signed"] and maluos_tls.norm_fingerprint(maluos_tls.fingerprint(crt, colons=True)) == maluos_tls.fingerprint(crt),
+   "the helper reads the same certificate: days left, self-signed, one fingerprint in both spellings")
+
 print("PASS" if not fails else f"FAIL ({fails})")
 sys.exit(1 if fails else 0)

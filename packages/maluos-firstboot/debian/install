@@ -1,6 +1,7 @@
 lib/firstboot          usr/lib/maluos
 lib/maluos_provision.py usr/lib/maluos
 lib/maluos_gpu.py       usr/lib/maluos
+lib/maluos_tls.py       usr/lib/maluos
 bin/maluctl            usr/bin
 etc/firstboot.yaml     etc/maluos
 motd/06-maluos-status  etc/update-motd.d

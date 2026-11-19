@@ -1,3 +1,12 @@
+maluos-estate (0.10.2) resolute; urgency=medium
+
+  * The report's linux part carries `certificates`: the name, port and days
+    left of this host's own TLS listeners other than PostgreSQL's. Today
+    the gateway's network listener when it serves TLS (maluos-gateway
+    0.7.0). The Linux administrator's check reads it.
+
+ -- Edward Honour <ed@maludb.org>  Sun, 15 Nov 2026 12:00:00 +0000
+
 maluos-estate (0.10.1) resolute; urgency=medium
 
   * Depends on polkitd. The node service starts its helper units (the

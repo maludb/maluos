@@ -7,7 +7,7 @@ id and the desk-side call id so both ledgers can be joined. Not the cloud:
 import json, time
 import aiohttp
 
-from .ollama import OllamaBackend, BackendError, _ollama_error
+from .ollama import OllamaBackend, BackendError, CONNECT_ERRORS, explain, _ollama_error
 
 
 class RemoteBackend(OllamaBackend):
@@ -72,7 +72,7 @@ class RemoteBackend(OllamaBackend):
                     pass
             self.healthy, self.last_error = True, None
         except Exception as e:
-            self.healthy, self.last_error = False, f"{e.__class__.__name__}: {str(e)[:120]}" if not isinstance(e, BackendError) else e.message
+            self.healthy, self.last_error = False, explain(e) if not isinstance(e, BackendError) else e.message
             self.models = {n: {"name": n, "model": n} for n in declared}
         self.checked_at = time.time()
         return self.healthy
@@ -117,9 +117,9 @@ class RemoteBackend(OllamaBackend):
                     if obj.get("done") and rid:
                         obj["provider_request_id"] = rid
                     yield obj
-        except aiohttp.ClientConnectorError as e:
+        except CONNECT_ERRORS as e:
             self.fail()
-            raise BackendError(503, f"{self.name} unreachable: {e}", "backend_unavailable")
+            raise BackendError(503, f"{self.name} unreachable: {explain(e)}", "backend_unavailable")
         except TimeoutError:
             raise BackendError(504, f"{self.name} timed out", "timeout")
 
@@ -138,8 +138,8 @@ class RemoteBackend(OllamaBackend):
                 if isinstance(obj, dict) and r.headers.get("X-MaluOS-Request"):
                     obj["provider_request_id"] = r.headers["X-MaluOS-Request"]
                 return obj
-        except aiohttp.ClientConnectorError as e:
+        except CONNECT_ERRORS as e:
             self.fail()
-            raise BackendError(503, f"{self.name} unreachable: {e}", "backend_unavailable")
+            raise BackendError(503, f"{self.name} unreachable: {explain(e)}", "backend_unavailable")
         except TimeoutError:
             raise BackendError(504, f"{self.name} timed out", "timeout")

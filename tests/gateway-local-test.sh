@@ -20,7 +20,7 @@ sudo -n true 2>/dev/null || { echo "needs passwordless sudo"; exit 2; }
 for f in "$W/gw.pid" "$W/mock.pid" "$W/vault.pid"; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
 pkill -f "maluos_gateway.mock_ollama --port $MOCK" 2>/dev/null; pkill -f "maluos_gateway --socket $W/gw.sock" 2>/dev/null; sleep 0.5
 sudo rm -rf "$W"; mkdir -p "$W/lib/maluctl.d" "$W/lib/maluos_gateway" "$W/state"; chmod 755 "$W" "$W/lib" "$W/lib/maluctl.d" "$W/lib/maluos_gateway" "$W/state"
-cp packages/maluos-firstboot/lib/maluos_provision.py packages/maluos-firstboot/lib/maluos_gpu.py packages/maluos-firstboot/bin/maluctl packages/maluos-vault/lib/maluos_vault_client.py \
+cp packages/maluos-firstboot/lib/maluos_provision.py packages/maluos-firstboot/lib/maluos_gpu.py packages/maluos-firstboot/lib/maluos_tls.py packages/maluos-firstboot/bin/maluctl packages/maluos-vault/lib/maluos_vault_client.py \
    packages/maluos-gateway/components/45-maluos-gateway.py "$W/lib/"
 cp packages/maluos-gateway/lib/maluos_gateway/*.py "$W/lib/maluos_gateway/"
 cp packages/maluos-gateway/lib/maluctl.d/gateway.py "$W/lib/maluctl.d/"
@@ -118,7 +118,7 @@ PYTHONPATH=$W/lib MALUOS_GATEWAY_CONFIG=$W/gateway.yaml MALUOS_ESTATE_INFERENCE=
 trap 'kill $(cat $W/gw.pid) $(cat $W/mock.pid) $(cat $W/vault.pid) 2>/dev/null' EXIT
 for i in $(seq 1 40); do [ -S "$W/gw.sock" ] && curl -sf --unix-socket "$W/gw.sock" http://g/v1/maluos/health >/dev/null && break; sleep 0.25; done
 sleep 1.5   # first health probe of the backends
-ENV="PYTHONPATH=$W/lib MALUCTL_PLUGIN_DIR=$W/lib/maluctl.d MALUOS_GATEWAY_SOCKET=$W/gw.sock MALUOS_VAULT_SOCKET=$W/vault.sock MALUOS_STATE_DIR=$W/state MALUOS_GATEWAY_CONFIG=$W/gateway.yaml MALUOS_GATEWAY_USER=$ME"
+ENV="PYTHONPATH=$W/lib MALUCTL_PLUGIN_DIR=$W/lib/maluctl.d MALUOS_GATEWAY_SOCKET=$W/gw.sock MALUOS_VAULT_SOCKET=$W/vault.sock MALUOS_STATE_DIR=$W/state MALUOS_GATEWAY_CONFIG=$W/gateway.yaml MALUOS_GATEWAY_USER=$ME MALUOS_GATEWAY_TLS_DIR=$W/tls"
 vme()  { env $ENV python3 "$W/lib/maluctl" secret "$@"; }
 vroot(){ sudo -n env $ENV python3 "$W/lib/maluctl" secret "$@"; }
 C()      { curl -sS --max-time 60 --unix-socket "$W/gw.sock" "$@"; }
@@ -369,6 +369,66 @@ check "maluctl gateway jobs lists the async jobs" "mctl jobs | grep -q 'job-' &&
 TCP2=11997
 check "expose moves the TCP listener live (gateway.yaml + reload), refusing without a key only" "rmctl expose --bind 127.0.0.1 --port $TCP2 | grep -q \"tcp listener on 127.0.0.1:$TCP2\" && N -o /dev/null -w '%{http_code}' http://127.0.0.1:$TCP2/node/v1/status | grep -q 200 && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$TCP/node/v1/health | grep -q 000"
 check "unexpose closes it; expose back on the test port" "rmctl unexpose | grep -q 'tcp listener off' && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$TCP2/node/v1/health | grep -q 000 && rmctl expose --bind 127.0.0.1 --port $TCP >/dev/null && curl -s http://127.0.0.1:$TCP/node/v1/health | grep -q '\"ok\": true' && mctl share | grep -q \"tcp on 127.0.0.1:$TCP only\""
+echo "== TLS on the listener itself, and a paired host's certificate pinned (docs/gateway-tls.md)"
+TS=https://127.0.0.1:$TCP; CRT=$W/tls/server.crt
+rmctl expose --bind 127.0.0.1 --port $TCP --tls > $W/expose-tls.txt 2>&1; FP=$(awk '/^fingerprint:/ {print $2}' $W/expose-tls.txt)
+check "expose --tls: a self-signed certificate for this host's names and addresses, its fingerprint printed, the key not world-readable" "grep -q 'made a self-signed certificate for DNS:.*IP:127.0.0.1' $W/expose-tls.txt && [ \${#FP} = 64 ] && [ \"\$(openssl x509 -in $CRT -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr A-F a-f)\" = \"$FP\" ] && [ \"\$(stat -c %a $W/tls/server.key)\" = 640 ] && grep -q 'backend add NAME https://HOST:$TCP --key KEY --fingerprint' $W/expose-tls.txt"
+check "the port serves HTTPS, verified against that certificate; a key still opens it" "curl -s --cacert $CRT $TS/node/v1/health | grep -q '\"ok\": true' && E --cacert $CRT -o /dev/null -w '%{http_code}' $TS/v1/models | grep -q 200 && curl -s --cacert $CRT -o /dev/null -w '%{http_code}' $TS/v1/models | grep -q 401"
+check "HTTPS only: plain HTTP on the same port gets no answer, an unverified client refuses the certificate, TLS 1.1 is refused" "! curl -s --max-time 10 -o /dev/null http://127.0.0.1:$TCP/node/v1/health && ! curl -s --max-time 10 -o /dev/null $TS/node/v1/health && ! curl -s --max-time 10 --cacert $CRT --tls-max 1.1 -o /dev/null $TS/node/v1/health && curl -s --cacert $CRT --tlsv1.3 -o /dev/null -w '%{ssl_verify_result} %{http_code}' $TS/node/v1/health | grep -q '^0 200'"
+check "the status carries the certificate: fingerprint, self-signed, days left; maluctl prints it" "C $U/v1/maluos/status | J 'd[\"exposed\"][\"tls\"][\"fingerprint\"] + \" \" + str(d[\"exposed\"][\"tls\"][\"self_signed\"]) + \" \" + str(3600 < d[\"exposed\"][\"tls\"][\"days_left\"] <= 3650) + \" \" + d[\"exposed\"][\"tls\"][\"min_version\"]' | grep -q \"$FP True True 1.2\" && mctl status | grep -q \"listener:    tcp 127.0.0.1:$TCP  TLS 1.2+  certificate sha256 $FP  self-signed\" && N --cacert $CRT $TS/node/v1/status | J 'd[\"exposed\"][\"tls\"][\"fingerprint\"]' | grep -q $FP"
+BADFP=$(printf x | sha256sum | cut -d' ' -f1)
+rmctl backend add tls-fp $TS --key "$EDKEY" --models mock-7b --fingerprint "sha256:$(echo $FP | sed 's/../&:/g; s/:$//' | tr a-f A-F)" > $W/pair-fp.txt 2>&1 && rmctl alias set tlsfp --backend tls-fp --model mock-7b >/dev/null
+rmctl backend add tls-bad $TS --secret system/remote-tls-fp --models mock-7b --fingerprint $BADFP >/dev/null 2>&1 && rmctl alias set tlsbad --backend tls-bad --model mock-7b >/dev/null
+rmctl backend add tls-sys $TS --secret system/remote-tls-fp --models mock-7b >/dev/null 2>&1 && rmctl alias set tlssys --backend tls-sys --model mock-7b >/dev/null
+rmctl backend add tls-ca $TS --secret system/remote-tls-fp --models mock-7b --ca $CRT >/dev/null 2>&1 && rmctl alias set tlsca --backend tls-ca --model mock-7b >/dev/null
+rmctl backend add tls-caname https://localhost.localdomain:$TCP --secret system/remote-tls-fp --models mock-7b --ca $CRT >/dev/null 2>&1
+sleep 5
+check "a host paired by its fingerprint (pasted with colons): healthy, and a chat is served through it over TLS" "grep -q 'tls: the certificate with this fingerprint only' $W/pair-fp.txt && mctl status | grep -q \"backend:     tls-fp  remote  $TS  healthy.*tls: pinned certificate\" && chat -D - $U/v1/chat/completions -d '{\"model\":\"tlsfp\",\"messages\":[{\"role\":\"user\",\"content\":\"via tls\"}]}' > $W/tlsfp.txt && grep -q 'mock reply to: via tls' $W/tlsfp.txt && grep -q 'X-MaluOS-Route: tls-fp/mock-7b (alias)' $W/tlsfp.txt"
+check "streaming through the pinned host" "chat -N $U/v1/chat/completions -d '{\"model\":\"tlsfp\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"tls stream\"}]}' | grep '^data: {' | sed 's/^data: //' | python3 -c 'import json,sys; print(\"\".join((json.loads(l)[\"choices\"] or [{\"delta\":{}}])[0][\"delta\"].get(\"content\",\"\") for l in sys.stdin if l.strip()))' | grep -q 'mock reply to: tls stream'"
+check "another fingerprint: the backend is down and a call is refused as unavailable, not served" "mctl status | grep -q 'backend:     tls-bad  remote .* down: ' && chat $U/v1/chat/completions -d '{\"model\":\"tlsbad\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}' | J 'd[\"error\"][\"code\"]' | grep -qE 'backend_unavailable|local_unavailable'"
+check "no pin: a self-signed host is refused against the system's authorities (verification is never skipped)" "mctl status | grep 'backend:     tls-sys ' | grep -q 'down: .*[Cc]ertificate' && mctl status | grep 'backend:     tls-sys ' | grep -q 'tls: system authorities' && chat $U/v1/chat/completions -d '{\"model\":\"tlssys\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}' | J 'd[\"error\"][\"code\"]' | grep -qE 'backend_unavailable|local_unavailable'"
+check "pinned by its authority (the self-signed certificate itself): healthy and served; under a name the certificate does not carry: refused" "mctl status | grep -q 'backend:     tls-ca  remote .* healthy.*tls: pinned authority' && chat $U/v1/chat/completions -d '{\"model\":\"tlsca\",\"messages\":[{\"role\":\"user\",\"content\":\"via ca\"}]}' | grep -q 'mock reply to: via ca' && mctl status | grep -q 'backend:     tls-caname  remote .* down: '"
+check "a pin on a plain-HTTP endpoint, a fingerprint that is not a SHA-256, two pins at once: refused by maluctl" "! rmctl backend add tls-x http://127.0.0.1:$TCP --key k --fingerprint $FP 2>/dev/null && ! rmctl backend add tls-x $TS --key k --fingerprint aa:bb:cc 2>/dev/null && ! rmctl backend add tls-x $TS --key k --fingerprint $FP --ca $CRT 2>/dev/null && ! mctl status | grep -q 'backend:     tls-x '"
+check "a remote host on plain HTTP off loopback: maluctl says the key and the prompts cross unencrypted" "rmctl backend add tls-plain http://192.0.2.1:$TCP --secret system/remote-tls-fp --models mock-7b 2>&1 >/dev/null | grep -q 'plain HTTP: the pairing key and every prompt cross the network unencrypted'; rmctl backend rm tls-plain >/dev/null 2>&1; true"
+# the operator's own certificate replaces the first one: the listener is not rebound
+PYTHONPATH=$W/lib python3 -c "import maluos_tls; maluos_tls.self_signed('$W/own.crt', '$W/own.key', names=['gw.example.test'], addresses=['127.0.0.1'], days=20)"
+PYTHONPATH=$W/lib python3 -c "import maluos_tls; maluos_tls.self_signed('$W/other.crt', '$W/other.key', names=['other.example.test'], addresses=['127.0.0.1'])"
+check "a certificate and a key that are not a pair are refused before anything is touched" "! rmctl expose --bind 127.0.0.1 --port $TCP --cert $W/own.crt --key $W/other.key 2>$W/pair-err.txt && grep -q 'do not load as a pair' $W/pair-err.txt && curl -s --cacert $CRT $TS/node/v1/health | grep -q '\"ok\": true'"
+# a call in flight while the certificate is replaced: an idle keep-alive connection opened before, used again after
+cp $CRT $W/first.crt
+cat > $W/swap.py <<'PY'
+
+import http.client, ssl, sys, time, os, urllib.parse
+u = urllib.parse.urlsplit(sys.argv[1]); ctx = ssl.create_default_context(cafile=sys.argv[2])
+c = http.client.HTTPSConnection(u.hostname, u.port, context=ctx, timeout=60)
+c.request("GET", "/node/v1/health"); a = c.getresponse(); a.read()
+open(sys.argv[3] + ".ready", "w").close()
+for _ in range(300):
+    if os.path.exists(sys.argv[3]):
+        break
+    time.sleep(0.1)
+c.request("GET", "/node/v1/health"); b = c.getresponse(); b.read()
+print(a.status, b.status)
+PY
+python3 $W/swap.py "$TS" "$W/first.crt" "$W/swap.flag" > $W/swap.out 2>&1 &
+SWAP=$!
+for i in $(seq 1 50); do [ -e $W/swap.flag.ready ] && break; sleep 0.1; done
+rmctl expose --bind 127.0.0.1 --port $TCP --cert $W/own.crt --key $W/own.key > $W/expose-own.txt 2>&1; FP2=$(awk '/^fingerprint:/ {print $2}' $W/expose-own.txt)
+touch $W/swap.flag; wait $SWAP
+check "expose --cert/--key installs the operator's certificate: a new fingerprint, 19 days left, served to new connections" "[ \${#FP2} = 64 ] && [ \"$FP2\" != \"$FP\" ] && curl -s --cacert $W/own.crt $TS/node/v1/health | grep -q '\"ok\": true' && ! curl -s --max-time 10 --cacert $W/first.crt $TS/node/v1/health 2>/dev/null | grep -q ok && C $U/v1/maluos/status | J 'str(d[\"exposed\"][\"tls\"][\"days_left\"]) + \" \" + d[\"exposed\"][\"tls\"][\"fingerprint\"]' | grep -q \"^19 $FP2\""
+check "the listener was not rebound for it: a connection opened before the swap still answers after" "grep -q '^200 200' $W/swap.out && grep -q 'tls: certificate reloaded' $W/gw.log && [ \"\$(grep -c 'listening on tcp 127.0.0.1:$TCP (tokens required; TLS' $W/gw.log)\" = 1 ]"
+sleep 1
+check "the host pinned by the old fingerprint is now refused; pinned again by the new one it serves" "chat $U/v1/chat/completions -d '{\"model\":\"tlsfp\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}' | J 'd[\"error\"][\"code\"]' | grep -qE 'backend_unavailable|local_unavailable' && rmctl backend add tls-fp2 $TS --secret system/remote-tls-fp --models mock-7b --fingerprint $FP2 >/dev/null && rmctl alias set tlsfp2 --backend tls-fp2 --model mock-7b >/dev/null && sleep 4 && chat $U/v1/chat/completions -d '{\"model\":\"tlsfp2\",\"messages\":[{\"role\":\"user\",\"content\":\"via new\"}]}' | grep -q 'mock reply to: via new'"
+# a certificate that breaks on disk: the listener keeps the one it has; a listener that starts with a broken one stays closed
+sudo -n sh -c "cp $W/tls/server.crt $W/tls/server.crt.good; echo garbage > $W/tls/server.crt"; Cr -X POST $U/v1/maluos/reload >/dev/null
+check "a replacement that does not load: the listener keeps the certificate it has, and the status says so" "curl -s --cacert $W/own.crt $TS/node/v1/health | grep -q '\"ok\": true' && C $U/v1/maluos/status | J 'd[\"exposed\"][\"tls\"][\"fingerprint\"] + \" \" + str(bool(d[\"exposed\"][\"tls\"][\"error\"]))' | grep -q \"$FP2 True\" && mctl status | grep -q 'replacement refused'"
+rmctl unexpose >/dev/null
+check "a listener asked for with TLS and a certificate that does not load stays closed: never plain HTTP in its place" "! rmctl expose --bind 127.0.0.1 --port $TCP --tls 2>$W/closed-err.txt && grep -q 'could not listen.*TLS' $W/closed-err.txt && ! curl -s --max-time 5 -o /dev/null http://127.0.0.1:$TCP/node/v1/health && ! curl -s --max-time 5 -k -o /dev/null $TS/node/v1/health && mctl status | grep -q 'listener:    socket only  (TLS asked for, not listening'"
+check "expose --tls --new-certificate --names makes a fresh one with the extra name; the listener is back" "rmctl expose --bind 127.0.0.1 --port $TCP --tls --new-certificate --names api.example.test,198.51.100.7 --min-tls 1.3 | grep -q 'made a self-signed certificate for .*DNS:api.example.test.*IP:198.51.100.7' && curl -s --cacert $CRT $TS/node/v1/health | grep -q '\"ok\": true' && ! curl -s --max-time 10 --cacert $CRT --tls-max 1.2 -o /dev/null $TS/node/v1/health && mctl status | grep -q 'TLS 1.3+'"
+check "the default: TLS for an address that is not loopback, without being asked; --no-tls is plain HTTP and says what that means" "rmctl expose --bind 127.0.0.2 --port $TCP2 > $W/expose-def.txt 2>&1; grep -q '^fingerprint: ' $W/expose-def.txt && curl -s --cacert $CRT --resolve localhost:$TCP2:127.0.0.2 https://localhost:$TCP2/node/v1/health | grep -q '\"ok\": true' && rmctl expose --bind 127.0.0.2 --port $TCP2 --no-tls | grep -q 'tls:         off: keys and prompts cross the network as plain HTTP' && curl -s http://127.0.0.2:$TCP2/node/v1/health | grep -q '\"ok\": true' && ! rmctl expose --bind 127.0.0.2 --port $TCP2 --no-tls --cert $W/own.crt --key $W/own.key 2>/dev/null"
+check "loopback stays plain HTTP by default (a listener for local tools); the test's listener is back" "rmctl expose --bind 127.0.0.1 --port $TCP | grep -q \"tcp listener on 127.0.0.1:$TCP\" && curl -s http://127.0.0.1:$TCP/node/v1/health | grep -q '\"ok\": true' && C $U/v1/maluos/status | J 'd[\"exposed\"][\"tls\"]' | grep -q None"
+for b in tls-fp tls-fp2 tls-bad tls-sys tls-ca tls-caname; do rmctl backend rm $b >/dev/null 2>&1; done
+for x in tlsfp tlsfp2 tlsbad tlssys tlsca; do rmctl alias rm $x >/dev/null 2>&1; done
 check "key revoke by maluctl; the key then fails (401)" "rmctl key revoke ed-desk | grep -q 'revoked key ed-desk' && sleep 0.5 && curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer $EDKEY\" $EU/v1/models | grep -q 401"
 rmctl backend rm self-remote >/dev/null 2>&1
 

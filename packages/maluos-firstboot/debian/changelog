@@ -1,3 +1,14 @@
+maluos-firstboot (0.1.23) resolute; urgency=medium
+
+  * /usr/lib/maluos/maluos_tls.py: one helper for the certificates of
+    MaluOS listeners (a self-signed certificate for the host's names and
+    addresses, what a certificate says, its SHA-256 fingerprint, the server
+    and client contexts). The gateway's network listener uses it
+    (maluos-gateway 0.7.0); the database server's certificate is now made
+    through it, unchanged in content. Depends on openssl by name.
+
+ -- Edward Honour <ed@maludb.org>  Sun, 15 Nov 2026 12:00:00 +0000
+
 maluos-firstboot (0.1.22) resolute; urgency=medium
 
   * The monitoring role maluos_monitor also holds pg_signal_backend, for the

@@ -218,8 +218,29 @@ def inodes():
     return worst
 
 
+GATEWAY_CONF = os.environ.get("MALUOS_GATEWAY_CONFIG", "/etc/maluos/gateway.yaml")
+
+
+def certificates(conf=None):
+    """The certificates of this host's own TLS listeners other than PostgreSQL's (that one is postgres.certificate_days):
+    a name, the port and the days left. Today the gateway's network listener (maluos-gateway 0.7.0, tcp.tls); the
+    applications' door joins with Phase 14 slice 5. days is None when the certificate cannot be read."""
+    out = []
+    try:
+        import yaml
+        with open(conf or GATEWAY_CONF) as f:
+            tcp = (yaml.safe_load(f) or {}).get("tcp") or {}
+        tls = tcp.get("tls") if isinstance(tcp.get("tls"), dict) else {}
+        if tcp.get("enabled") and tls.get("enabled"):
+            out.append({"name": "gateway", "port": int(tcp.get("port") or 11435),
+                        "days": cert_days(tls.get("cert") or "/etc/maluos/gateway-tls/server.crt")})
+    except (OSError, ValueError, TypeError, ImportError):
+        pass
+    return out
+
+
 def linux():
-    out = {"failed_units": failed_units(), "clock_synced": clock_synced(), "inodes": inodes()}
+    out = {"failed_units": failed_units(), "clock_synced": clock_synced(), "inodes": inodes(), "certificates": certificates()}
     try:
         out["reboot_required_days"] = int((time.time() - os.stat("/run/reboot-required").st_mtime) // 86400)
     except OSError:

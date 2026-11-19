@@ -7,7 +7,7 @@ OpenAI and Ollama output translators work unchanged for every backend."""
 import asyncio, json, secrets, time
 import aiohttp
 
-from .ollama import OllamaBackend, BackendError, _ollama_error
+from .ollama import OllamaBackend, BackendError, CONNECT_ERRORS, explain, _ollama_error
 
 
 def _options(body):
@@ -89,9 +89,9 @@ class CloudBackend(OllamaBackend):
         try:
             r = await self.session.post(self.endpoint + path, json=payload, headers=headers,
                                         timeout=aiohttp.ClientTimeout(total=None if stream else timeout_s, sock_connect=10, sock_read=timeout_s))
-        except aiohttp.ClientConnectorError as e:
+        except CONNECT_ERRORS as e:
             self.fail()
-            raise BackendError(503, f"{self.name} unreachable: {e}", "backend_unavailable")
+            raise BackendError(503, f"{self.name} unreachable: {explain(e)}", "backend_unavailable")
         except asyncio.TimeoutError:
             raise BackendError(504, f"{self.name} timed out", "timeout")
         if r.status >= 400:

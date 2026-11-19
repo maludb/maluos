@@ -10,6 +10,37 @@ class BackendError(Exception):
         super().__init__(message); self.status, self.message, self.error_class = status, message, error_class
 
 
+# A backend that cannot be reached, or whose certificate is not the one trusted (a pinned fingerprint that does not match
+# is a server error in aiohttp, not a connector error): both are "unavailable", and the ladder moves on.
+class TlsPinError(Exception):
+    pass
+
+
+CONNECT_ERRORS = (aiohttp.ClientConnectorError, aiohttp.ServerFingerprintMismatch, TlsPinError)
+
+
+def explain(e):
+    """An error reaching a backend, in words an operator can act on (a pinned fingerprint's mismatch prints raw bytes)."""
+    if isinstance(e, aiohttp.ServerFingerprintMismatch):
+        return f"the host's certificate is not the pinned one (it presents sha256 {e.got.hex()})"
+    if isinstance(e, aiohttp.ClientConnectorCertificateError):
+        return f"certificate not trusted: {str(getattr(e, 'certificate_error', e))[:160]} (pin it: maluctl gateway backend add NAME URL --fingerprint|--ca)"
+    return f"{e.__class__.__name__}: {str(e)[:120]}"
+
+
+class _Refused:
+    """Stands in for a session when a backend's TLS pin cannot be used: every call fails, none goes out."""
+    closed = True
+
+    def __init__(self, why):
+        self.why = why
+
+    def _fail(self, *a, **kw):
+        raise TlsPinError(self.why)
+
+    get = post = _fail
+
+
 class OllamaBackend:
     def __init__(self, row, session):
         self.name, self.kind, self.endpoint = row["name"], row["kind"], row["endpoint"].rstrip("/")
@@ -17,16 +48,68 @@ class OllamaBackend:
         self.options = row.get("options") or {}
         self.capacity = row.get("capacity") or {}
         self.enabled = row.get("enabled", True)
-        self.session = session
+        self.session = self.shared_session = session
+        self.tls_pin = None
         self.healthy, self.last_error, self.checked_at = None, None, None
         self.cooldown_until = 0
         self.models, self.loaded, self.version = {}, [], None
         self.system_key = None   # set by the gateway when a system credential exists (for health probes)
+        self.apply_tls()
 
     def update(self, row):
         self.endpoint = row["endpoint"].rstrip("/")
         self.secret_ref = row.get("secret_ref")
         self.options, self.capacity, self.enabled = row.get("options") or {}, row.get("capacity") or {}, row.get("enabled", True)
+        self.apply_tls()
+
+    # -- TLS to this backend. An https endpoint is verified against the system's authorities unless the operator pinned
+    # the host's certificate: options.tls.fingerprint (its SHA-256: that certificate and no other) or options.tls.ca_pem
+    # (its authority, or a self-signed certificate itself: the name is checked too). There is no way to skip verification.
+    def apply_tls(self):
+        t = self.options.get("tls") if isinstance(self.options.get("tls"), dict) else {}
+        pin = (t.get("fingerprint") or None, t.get("ca_pem") or None)
+        if pin == (None, None):
+            pin = None
+        if pin == self.tls_pin:
+            return
+        own = self.session if self.session is not self.shared_session else None
+        self.tls_pin, self.tls_error = pin, None
+        self.session = self.shared_session
+        if pin:
+            try:
+                if pin[0]:
+                    how = aiohttp.Fingerprint(bytes.fromhex(pin[0]))
+                else:
+                    import maluos_tls
+                    how = maluos_tls.client_context(pin[1])
+                self.session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=how))
+            except Exception as e:
+                # a pin that cannot be used refuses the backend; the shared session would trust what the operator did not
+                self.tls_error = f"tls pin: {e.__class__.__name__}: {str(e)[:120]}"
+                self.session = _Refused(self.tls_error)
+        if own is not None:
+            self._close(own)
+
+    @staticmethod
+    def _close(session):
+        if isinstance(session, aiohttp.ClientSession) and not session.closed:
+            try:
+                asyncio.get_running_loop().create_task(session.close())
+            except RuntimeError:
+                pass
+
+    def close(self):
+        if self.session is not self.shared_session:
+            self._close(self.session)
+            self.session = self.shared_session
+
+    @property
+    def tls(self):
+        """How this backend's server is verified, for the status: system, fingerprint, ca, or None for plain HTTP."""
+        if not self.endpoint.lower().startswith("https://"):
+            return None
+        return {"verify": "fingerprint" if self.tls_pin and self.tls_pin[0] else "ca" if self.tls_pin else "system",
+                "fingerprint": self.tls_pin[0] if self.tls_pin else None, "error": getattr(self, "tls_error", None)}
 
     @property
     def max_concurrent(self):
@@ -59,7 +142,7 @@ class OllamaBackend:
                     pass
                 self.healthy, self.last_error = True, None
             except Exception as e:
-                self.healthy, self.last_error = False, f"{e.__class__.__name__}: {str(e)[:120]}"
+                self.healthy, self.last_error = False, explain(e)
             self.models = {m: {"name": m, "model": m} for m in (self.options.get("models") or [])}
             self.checked_at = time.time()
             return self.healthy
@@ -85,7 +168,7 @@ class OllamaBackend:
                     pass
             self.healthy, self.last_error = True, None
         except Exception as e:
-            self.healthy, self.last_error = False, f"{e.__class__.__name__}: {str(e)[:120]}"
+            self.healthy, self.last_error = False, explain(e)
         self.checked_at = time.time()
         return self.healthy
 
@@ -98,7 +181,7 @@ class OllamaBackend:
                 "cooldown_s": max(0, int(self.cooldown_until - time.time())), "secret_ref": self.secret_ref,
                 "checked_at": self.checked_at, "models": sorted(n for n in self.models if ":" in n or n + ":latest" not in self.models),
                 "loaded": [{"name": m.get("name"), "size_vram": m.get("size_vram"), "expires_at": m.get("expires_at")} for m in self.loaded],
-                "capacity": self.capacity}
+                "capacity": self.capacity, "tls": self.tls}
 
     # -- calls
     async def stream(self, path, body, timeout_s=600, key=None):
@@ -120,9 +203,9 @@ class OllamaBackend:
                     if "error" in obj:
                         raise BackendError(500, str(obj["error"]))
                     yield obj
-        except aiohttp.ClientConnectorError as e:
+        except CONNECT_ERRORS as e:
             self.fail()
-            raise BackendError(503, f"{self.name} unreachable: {e}", "backend_unavailable")
+            raise BackendError(503, f"{self.name} unreachable: {explain(e)}", "backend_unavailable")
         except asyncio.TimeoutError:
             raise BackendError(504, f"{self.name} timed out", "timeout")
 
@@ -141,9 +224,9 @@ class OllamaBackend:
                 if isinstance(obj, dict) and "error" in obj:
                     raise BackendError(500, str(obj["error"]))
                 return obj
-        except aiohttp.ClientConnectorError as e:
+        except CONNECT_ERRORS as e:
             self.fail()
-            raise BackendError(503, f"{self.name} unreachable: {e}", "backend_unavailable")
+            raise BackendError(503, f"{self.name} unreachable: {explain(e)}", "backend_unavailable")
         except asyncio.TimeoutError:
             raise BackendError(504, f"{self.name} timed out", "timeout")
 
@@ -151,8 +234,8 @@ class OllamaBackend:
         try:
             async with self.session.get(self.endpoint + path, headers=self.headers(), timeout=aiohttp.ClientTimeout(total=15)) as r:
                 return r.status, await r.json(content_type=None)
-        except aiohttp.ClientConnectorError as e:
-            raise BackendError(503, f"{self.name} unreachable: {e}", "backend_unavailable")
+        except CONNECT_ERRORS as e:
+            raise BackendError(503, f"{self.name} unreachable: {explain(e)}", "backend_unavailable")
 
     async def warm(self, model, keep_alive=None):
         body = {"model": model, "keep_alive": keep_alive or self.options.get("keep_alive") or "30m"}

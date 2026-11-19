@@ -16,8 +16,11 @@ the same table.
 
 ## 1. Transport, identity, envelope
 
-- Prefix `/node/v1`. HTTP, JSON bodies, UTF-8. TLS is the operator's
-  choice (a reverse proxy, or the LAN); the API carries no TLS of its own.
+- Prefix `/node/v1`. HTTP, JSON bodies, UTF-8. On the MaluOS gateway the
+  network listener terminates TLS itself since 0.7.0 (docs/gateway-tls.md):
+  on by default for a network address, HTTPS only on that port, TLS 1.2 at
+  least; a reverse proxy remains possible (`expose --no-tls`). The node
+  service's TLS is the operator's choice.
 - **Bearer tokens.** Every call but `/health` carries
   `Authorization: Bearer <key>`. Two kinds of key:
   - a **node key** opens the node API (this document) and nothing else;
@@ -178,9 +181,9 @@ the estate or off its overlay.
 # on the GPU host (a server shares by its chassis rule; a desktop opts in)
 sudo maluctl gateway share on
 sudo maluctl gateway key issue --name ed-desk --class interactive --cloud-allowed no
-sudo maluctl gateway expose --bind 0.0.0.0            # tcp on 11435; refuses without a key
+sudo maluctl gateway expose --bind 0.0.0.0            # tcp on 11435 with TLS; refuses without a key; prints the certificate's fingerprint
 # on the desk
-sudo maluctl gateway backend add gpu-1 http://gpu-1.lan:11435 --key mg_… [--models qwen3:32b]
+sudo maluctl gateway backend add gpu-1 https://gpu-1.lan:11435 --key mg_… --fingerprint SHA256 [--models qwen3:32b]
 sudo maluctl gateway alias set strong --tier strong --backend gpu-1 --model qwen3:32b --position 3
 ```
 

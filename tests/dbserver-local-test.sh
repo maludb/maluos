@@ -21,7 +21,7 @@ cleanup() { sudo pg_dropcluster --stop 18 $CL 2>/dev/null; sudo rm -rf "/etc/pos
 cleanup
 sudo mkdir -p "$W"; sudo chmod 755 "$W"; sudo chown "$(id -un)" "$W"
 mkdir -p "$W/lib" "$W/srv" "$W/off" "$W/export"
-cp "$ROOT"/packages/maluos-firstboot/lib/maluos_provision.py "$ROOT"/packages/maluos-firstboot/bin/maluctl "$W/lib/"
+cp "$ROOT"/packages/maluos-firstboot/lib/maluos_provision.py "$ROOT"/packages/maluos-firstboot/lib/maluos_tls.py "$ROOT"/packages/maluos-firstboot/bin/maluctl "$W/lib/"
 PSQL() { sudo -u postgres env PGCLUSTER=18/$CL psql -XAtq "$@"; }
 
 echo "== a scratch cluster 18/$CL on port $PORT"

@@ -198,6 +198,32 @@ JID=$(curl -sS --unix-socket /run/maluos/gateway.sock -H 'Content-Type: applicat
 for i in $(seq 1 20); do curl -sS --unix-socket /run/maluos/gateway.sock http://g/v1/jobs/$JID 2>/dev/null | grep -q '"status": "done"' && break; sleep 1; done
 curl -sS --unix-socket /run/maluos/gateway.sock http://g/v1/jobs/$JID | grep -q 'mock reply to: async' && maluctl gateway jobs | grep -q "$JID" && echo "  ok   an async job (202, /v1/jobs/ID, the result in the face's shape, maluctl gateway jobs)" || { echo "  FAIL async job $JID: $(curl -sS --unix-socket /run/maluos/gateway.sock http://g/v1/jobs/$JID | head -c 200)"; fail=1; }
 sudo -n maluctl gateway node status | grep -q 'lane:        mock  local' && sudo -n maluctl gateway node queue >/dev/null && maluctl gateway share | grep -q 'tcp on 127.0.0.1:11435 only' && echo "  ok   maluctl gateway node status/queue; share reports the listener" || { echo "  FAIL maluctl node: $(sudo -n maluctl gateway node status 2>&1 | tail -2)"; fail=1; }
+# --- TLS on the gateway's listener itself (docs/gateway-tls.md; maluos-gateway 0.7.0, maluos-firstboot 0.1.23, maluos-estate 0.10.2)
+GWC=/etc/maluos/gateway-tls/server.crt
+GWFP=$(sudo -n maluctl gateway expose --bind 127.0.0.1 --port 11435 --tls 2>&1 | awk '/^fingerprint:/ {print $2}')
+[ ${#GWFP} = 64 ] && [ "$(sudo -n stat -c '%a %U %G' /etc/maluos/gateway-tls/server.key)" = '640 root maluos-gateway' ] && curl -s --cacert $GWC https://127.0.0.1:11435/node/v1/health | grep -q '"ok": true' \
+  && ! curl -s -m 5 -o /dev/null http://127.0.0.1:11435/node/v1/health && ! curl -s -m 5 -o /dev/null https://127.0.0.1:11435/node/v1/health && ! curl -s -m 5 --cacert $GWC --tls-max 1.1 -o /dev/null https://127.0.0.1:11435/node/v1/health \
+  && echo "  ok   expose --tls: the hardened gateway serves HTTPS with a certificate it made (key 640 root:maluos-gateway); no plain HTTP on the port, no unverified client, no TLS 1.1" \
+  || { echo "  FAIL gateway TLS listener: fp=$GWFP key=$(sudo -n stat -c '%a %U %G' /etc/maluos/gateway-tls/server.key 2>&1) $(journalctl -u maluos-gateway -n 5 --no-pager 2>/dev/null | grep -i tls | tail -2 | cut -c1-200)"; fail=1; }
+maluctl gateway status | grep -q "listener:    tcp 127.0.0.1:11435  TLS 1.2+  certificate sha256 $GWFP  self-signed" && curl -s --cacert $GWC -H "Authorization: Bearer $NODEKEY" https://127.0.0.1:11435/node/v1/status | python3 -c 'import json,sys; t=json.load(sys.stdin)["exposed"]["tls"]; assert t["self_signed"] and 3600 < t["days_left"] <= 3650 and any(n == "IP:127.0.0.1" for n in t["names"]), t' \
+  && echo "  ok   the certificate in maluctl gateway status and /node/v1/status: fingerprint, self-signed, ten years, this host's names and addresses" || { echo "  FAIL gateway TLS status: $(maluctl gateway status | grep listener | cut -c1-200)"; fail=1; }
+sudo -n maluctl gateway backend add tls-self https://127.0.0.1:11435 --key "$DESKKEY" --models mock-7b --fingerprint "$GWFP" >/dev/null 2>&1 && sudo -n maluctl gateway alias set tlsself --backend tls-self --model mock-7b >/dev/null
+sudo -n maluctl gateway backend add tls-wrong https://127.0.0.1:11435 --secret system/remote-tls-self --models mock-7b --fingerprint "$(printf x | sha256sum | cut -d' ' -f1)" >/dev/null 2>&1
+sudo -n maluctl gateway backend add tls-nopin https://127.0.0.1:11435 --secret system/remote-tls-self --models mock-7b >/dev/null 2>&1
+for i in $(seq 1 20); do maluctl gateway status | grep -q 'backend:     tls-self .* healthy' && maluctl gateway status | grep -q 'backend:     tls-nopin .* down' && break; sleep 3; done
+curl -s --unix-socket /run/maluos/gateway.sock -H 'Content-Type: application/json' http://g/v1/chat/completions -d '{"model":"tlsself","messages":[{"role":"user","content":"over tls"}]}' | grep -q 'mock reply to: over tls' \
+  && maluctl gateway status | grep -q 'backend:     tls-self  remote  https://127.0.0.1:11435  healthy.*tls: pinned certificate' \
+  && echo "  ok   a host paired over https by its certificate's fingerprint serves a chat (the pairing key from the vault, the pin in the catalogue)" || { echo "  FAIL pinned https backend: $(maluctl gateway status | grep 'tls-self' | cut -c1-240)"; fail=1; }
+maluctl gateway status | grep 'backend:     tls-wrong ' | grep -q 'down: .*not the pinned one' && maluctl gateway status | grep 'backend:     tls-nopin ' | grep -q 'down: certificate not trusted' \
+  && echo "  ok   another fingerprint, or no pin for a self-signed host: the backend is refused (verification is never skipped)" || { echo "  FAIL unpinned or wrongly pinned backends: $(maluctl gateway status | grep 'tls-wrong\|tls-nopin' | cut -c1-300)"; fail=1; }
+python3 -c "
+import sys; sys.path.insert(0, '/usr/lib/maluos')
+from maluos_estate import collectors as C
+c = C.certificates(); assert len(c) == 1 and c[0]['name'] == 'gateway' and c[0]['port'] == 11435 and 3600 < c[0]['days'] <= 3650, c" \
+  && echo "  ok   the node's report names the gateway listener's certificate and its days left (the Linux administrator's check)" || { echo "  FAIL certificates in the report"; fail=1; }
+for b in tls-self tls-wrong tls-nopin; do sudo -n maluctl gateway backend rm $b >/dev/null 2>&1; done; sudo -n maluctl gateway alias rm tlsself >/dev/null 2>&1
+sudo -n maluctl gateway expose --bind 127.0.0.1 --port 11435 2>&1 | grep -q 'tcp listener on 127.0.0.1:11435' && curl -s http://127.0.0.1:11435/node/v1/health | grep -q '"ok": true' \
+  && echo "  ok   expose on loopback without --tls goes back to plain HTTP (the default there)" || { echo "  FAIL back to plain HTTP on loopback"; fail=1; }
 sudo -n maluctl gateway unexpose 2>&1 | grep -q 'tcp listener off' && ! curl -s -m 2 http://127.0.0.1:11435/node/v1/health >/dev/null 2>&1 && sudo -n maluctl gateway key revoke boot-desk | grep -q revoked && echo "  ok   unexpose closes the listener live; key revoke" || { echo "  FAIL unexpose"; fail=1; }
 sudo -n -u edward maluctl gateway chat "edward here" --model fast 2>/dev/null | grep -q 'mock reply' && sudo -n -u postgres psql -Atd maludb -c "select count(*) from maluos.maluos_ledger where event='model.call' and principal_ref='user:edward' and status='ok' and tokens_out > 0" | grep -qE '^[1-9]' && echo "  ok   second user's call attributed in the ledger" || { echo "  FAIL ledger attribution"; fail=1; }
 maluctl gateway usage --by principal 2>/dev/null | grep -q 'user:maluos' && echo "  ok   maluctl gateway usage (ledger via the vault)" || { echo "  FAIL gateway usage"; maluctl gateway usage --by principal; fail=1; }

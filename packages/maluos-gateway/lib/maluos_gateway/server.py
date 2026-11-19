@@ -4,7 +4,7 @@ tiers and aliases to backend models under the caller's policy, admission
 through the per-backend scheduler, streaming passthrough, a ledger row per
 call, live status, and the engine's model request queue drained as batch work."""
 import re
-import asyncio, collections, json, os, pwd, secrets, signal, socket, struct, sys, time, uuid
+import asyncio, calendar, collections, json, os, pwd, secrets, signal, socket, struct, sys, time, uuid
 import aiohttp, psycopg
 from aiohttp import web
 
@@ -211,6 +211,7 @@ class Gateway:
         self.jobs = Jobs(self)
         self._models_sig, self._catalog_seq = None, 0
         self.runner, self.tcp_site, self.tcp_bound = None, None, None
+        self.tls_ctx, self.tls_sig, self.tls_info, self.tls_error = None, None, None, None
         self._operators, self._operators_at = set(), 0
         # Phase 13 slice 3: the estate's backends (from the enrolment side's cache), the peers allowed to call this host, the entitlements
         self.estate = {"self": None, "secret": None, "principal": None, "editions": [], "place": None, "lease_s": None, "version": None, "source": None, "mtime": None, "fetched_at": None}
@@ -274,27 +275,84 @@ class Gateway:
                     await self.tcp_site.stop(); self.tcp_site = self.tcp_bound = None
                 log("tcp listener: --bind overlay but this host has no overlay address yet (not listening)")
                 return
-        want = (host, int(tcp.get("port", 11435))) if tcp.get("enabled") else None
-        if want == self.tcp_bound or not self.runner:
+        tls = tcp.get("tls") if isinstance(tcp.get("tls"), dict) else {}
+        secure = bool(tls.get("enabled"))
+        want = (host, int(tcp.get("port", 11435)), secure) if tcp.get("enabled") else None
+        if not self.runner:
+            return
+        sig = self.tls_signature(tls) if want and secure else None
+        if want == self.tcp_bound:
+            if secure and sig != self.tls_sig:
+                # a replaced certificate: loaded into the context the listener already uses, so the next handshake
+                # presents it and the calls in flight are not touched
+                try:
+                    await asyncio.to_thread(self.tls_ctx.load_cert_chain, tls.get("cert"), tls.get("key"))
+                    self.tls_sig, self.tls_info, self.tls_error = sig, await asyncio.to_thread(self.tls_describe, tls), None
+                    log(f"tls: certificate reloaded (sha256 {self.tls_info.get('fingerprint')}, {self.tls_info.get('days_left')} days left)")
+                except Exception as e:
+                    self.tls_sig, self.tls_error = sig, f"{e.__class__.__name__}: {str(e)[:160]}"
+                    log(f"tls: the replaced certificate does not load ({self.tls_error}); the listener keeps the one it has")
             return
         if self.tcp_site:
             await self.tcp_site.stop()
             log(f"tcp listener on {self.tcp_bound[0]}:{self.tcp_bound[1]} closed")
             self.tcp_site = self.tcp_bound = None
+            self.tls_ctx = self.tls_sig = self.tls_info = None
+        self.tls_error = None
         if want:
-            site = web.TCPSite(self.runner, want[0], want[1])
+            ctx = None
+            if secure:
+                try:
+                    import maluos_tls
+                    ctx = await asyncio.to_thread(maluos_tls.server_context, tls.get("cert"), tls.get("key"), tls.get("min_version") or "1.2")
+                    info = await asyncio.to_thread(self.tls_describe, tls)
+                except Exception as e:
+                    # never plain HTTP in place of the TLS that was asked for
+                    self.tls_error = f"{e.__class__.__name__}: {str(e)[:160]}"
+                    log(f"tcp listener on {want[0]}:{want[1]}: TLS is on and its certificate does not load ({self.tls_error}); not listening")
+                    return
+            site = web.TCPSite(self.runner, want[0], want[1], ssl_context=ctx)
             try:
                 await site.start()
             except OSError as e:
                 log(f"tcp listener on {want[0]}:{want[1]} failed: {e}")
                 return
             self.tcp_site, self.tcp_bound = site, want
-            log(f"listening on tcp {want[0]}:{want[1]} (tokens required)")
+            if secure:
+                self.tls_ctx, self.tls_sig, self.tls_info = ctx, sig, info
+            log(f"listening on tcp {want[0]}:{want[1]} (tokens required" + (f"; TLS, certificate sha256 {info.get('fingerprint')}, {info.get('days_left')} days left)" if secure else "; plain HTTP)"))
+
+    @staticmethod
+    def tls_signature(tls):
+        out = [tls.get("cert"), tls.get("key"), str(tls.get("min_version") or "1.2")]
+        for p in (tls.get("cert"), tls.get("key")):
+            try:
+                st = os.stat(p); out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            except (OSError, TypeError):
+                out.append(None)
+        return tuple(out)
+
+    @staticmethod
+    def tls_describe(tls):
+        import maluos_tls
+        d = maluos_tls.describe(tls.get("cert"))
+        d["min_version"] = "1.3" if str(tls.get("min_version")) in ("1.3", "TLSv1.3") else "1.2"
+        return d
 
     def exposed(self):
         b = self.tcp_bound
-        return {"enabled": bool(b), "host": b[0] if b else None, "port": b[1] if b else None,
-                "network": bool(b) and b[0] not in ("127.0.0.1", "::1", "localhost")}
+        out = {"enabled": bool(b), "host": b[0] if b else None, "port": b[1] if b else None,
+               "network": bool(b) and b[0] not in ("127.0.0.1", "::1", "localhost"), "tls": None}
+        if b and b[2] and self.tls_info:
+            t = dict(self.tls_info)
+            try:
+                t["days_left"] = int((calendar.timegm(time.strptime(t["not_after"], "%Y-%m-%dT%H:%M:%SZ")) - time.time()) // 86400)
+            except (KeyError, ValueError):
+                pass
+            out["tls"] = dict(t, error=self.tls_error)
+        elif self.tls_error:
+            out["tls"] = {"error": self.tls_error}          # asked for, not serving: the listener is closed
+        return out
 
     async def remote_key(self, b):
         """The pairing key of a remote backend, from the vault as the gateway itself (system/remote-<name>)."""
@@ -413,6 +471,7 @@ class Gateway:
             sch.configure(cap, cat.classes, aff, plimit)
         for name in list(self.backends):
             if name not in cat.backends:
+                self.backends[name].close()
                 del self.backends[name]; self.schedulers.pop(name, None)
         self.catalog = cat
 

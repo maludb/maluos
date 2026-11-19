@@ -1,3 +1,31 @@
+maluos-gateway (0.7.0) resolute; urgency=medium
+
+  * TLS on the network listener itself (docs/gateway-tls.md). Until now TLS
+    was a reverse proxy's; a gateway that is an API endpoint for a client's
+    own applications terminates it.
+    - gateway.yaml tcp.tls (enabled, cert, key, min_version). With TLS on
+      the port serves HTTPS only, TLS 1.2 at least; a certificate that does
+      not load closes the listener, never plain HTTP in its place. A
+      replaced certificate is loaded on reload into the listener that is
+      running: calls in flight are not dropped.
+    - maluctl gateway expose [--tls|--no-tls] [--cert F --key F] [--names]
+      [--new-certificate] [--min-tls]. TLS is the default for an address
+      that is not loopback or the estate's overlay; with no --cert a
+      self-signed certificate is made for the host's names and addresses.
+      An existing listener is unchanged until expose is run again.
+    - The certificate's fingerprint, issuer and days left in
+      /v1/maluos/status, /node/v1/status and maluctl gateway status.
+  * A backend's certificate can be pinned: maluctl gateway backend add NAME
+    https://... --fingerprint SHA256 | --ca FILE (options.tls). An https
+    backend with no pin is verified against the system's authorities.
+    There is no switch that skips verification. A pinned fingerprint that
+    does not match counts as an unreachable backend (the ladder moves on)
+    instead of an internal error.
+  * maluctl warns when a remote host is paired over plain HTTP off loopback.
+  * VERSION follows the package again (it had stayed at 0.6.1).
+
+ -- Edward Honour <ed@maludb.org>  Sun, 15 Nov 2026 12:00:00 +0000
+
 maluos-gateway (0.6.3) resolute; urgency=medium
 
   * The component makes the gateway's database role under the name first

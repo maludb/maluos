@@ -6,6 +6,8 @@ tcp:
   enabled: false          # bearer-token listener for clients that cannot reach the socket
   host: 127.0.0.1
   port: 11435
+  # tls: {enabled: true, cert: ..., key: ...} is written by `maluctl gateway expose` (TLS on the listener itself;
+  # on by default for a network address). See docs/gateway-tls.md.
 identities: {}            # linux user -> principal ref, when not user:<name>
 ollama:
   url: http://127.0.0.1:11434

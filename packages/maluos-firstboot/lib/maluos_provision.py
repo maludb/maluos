@@ -539,13 +539,11 @@ def ensure_certificate(blk, confdir):
         os.makedirs(DB_SERVER_DIR, mode=0o755, exist_ok=True)
         cert, key = os.path.join(DB_SERVER_DIR, "server.crt"), os.path.join(DB_SERVER_DIR, "server.key")
         if not (os.path.exists(cert) and os.path.exists(key)):
-            import socket
+            import socket, maluos_tls
             host = socket.gethostname().split(".")[0]
             names = [host, f"{host}.internal", socket.getfqdn(), "localhost"] + [str(n) for n in (blk.get("names") or [])]
             ips = ["127.0.0.1"] + [str(a) for a in [blk.get("listen")] + list(blk.get("addresses") or []) if a and re.match(r"^[0-9a-fA-F:.]+$", str(a)) and str(a) not in ("0.0.0.0", "::")]
-            san = ",".join([f"DNS:{n}" for n in dict.fromkeys(names) if n] + [f"IP:{a}" for a in dict.fromkeys(ips)])
-            _run(["openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "3650", "-subj", f"/CN={host}",
-                  "-addext", f"subjectAltName={san}", "-keyout", key, "-out", cert])
+            san = maluos_tls.self_signed(cert, key, names=names, addresses=ips, cn=host)     # the helper every MaluOS listener's certificate comes from
             log(f"database server: made a certificate for {san}")
     os.chown(key, pg.pw_uid, pg.pw_gid); os.chmod(key, 0o600); os.chmod(cert, 0o644)
     fp = _run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"]).split("=", 1)[-1]

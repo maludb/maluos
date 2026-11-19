@@ -7,6 +7,9 @@
                     [--secret REF] [--models a,b] [--max-concurrent N] [--keep-alive 30m]
   maluctl gateway backend add NAME URL --key KEY [--models a,b]   a shared MaluOS GPU host (kind remote, docs/inference-node-api.md §6):
                                                      the pairing key goes to the vault (system/remote-NAME) for the gateway's own use
+                    [--fingerprint SHA256 | --ca FILE | --no-pin]   an https URL: trust exactly the host's certificate (the fingerprint
+                                                     its `maluctl gateway expose` printed) or its authority (a PEM file; the name is
+                                                     checked); with neither, the system's authorities. Verification is never skipped.
   maluctl gateway price set BACKEND MODEL --input USD/Mtok --output USD/Mtok [--cached USD/Mtok]  |  price list
   maluctl gateway backend enable|disable|rm NAME
   maluctl gateway tier add NAME [--description D]  |  tier rm NAME
@@ -29,6 +32,12 @@
   maluctl gateway key list | key revoke NAME|ID | key set NAME|ID [--class C] [--cloud-allowed yes|no] [--tiers a,b] [--max-concurrent N]
   maluctl gateway expose [--bind ADDR|overlay] [--port 11435] | unexpose   the TCP listener for the network (root; refuses without a key);
                                                                    --bind overlay: on the estate's network only (slice 1b)
+                    [--tls | --no-tls] [--cert FILE --key FILE] [--names a,b] [--new-certificate] [--min-tls 1.2|1.3]
+                                                     TLS on the listener itself. On by default for a network address (not for loopback
+                                                     or the overlay); --no-tls is plain HTTP, for a listener behind a TLS proxy. With no
+                                                     --cert the gateway makes a self-signed certificate for this host's names and
+                                                     addresses (and --names); --cert/--key install your own (the full chain in --cert).
+                                                     Run it again with --cert to replace a certificate: calls in flight are not dropped.
   maluctl gateway node status | queue | runs [--since-seq N] [--limit N] | models | cancel ID | priority ID CLASS | pause [LANE] | resume [LANE]
                                                      the node API (/node/v1) as an operator; a manager uses it with a node key
   maluctl gateway jobs [--status S] | job ID | job cancel ID    async jobs (yours; every job as root)
@@ -141,8 +150,9 @@ def run(a):
         for b in st["backends"]:
             h = "healthy" if b["healthy"] else ("down: " + (b.get("error") or "?")) if b["healthy"] is False else "unchecked"
             print(f"backend:     {b['name']}  {b['kind']}  {b['endpoint']}  {h}" + (f"  v{b['version']}" if b.get("version") else "")
-                  + (f"  key: vault {b['secret_ref']}" if b.get("secret_ref") else "")
+                  + (f"  key: vault {b['secret_ref']}" if b.get("secret_ref") else "") + tls_words(b.get("tls"))
                   + (f"  loaded: {', '.join(m['name'] for m in b['loaded'])}" if b.get("loaded") else "") + ("" if b["enabled"] else "  (disabled)"))
+        print("listener:    " + listener_words(st.get("exposed") or {}))
         est = st.get("estate") or {}
         if est.get("backends") or est.get("self"):
             print(f"estate:      {est.get('self') or '-'}  {len(est.get('backends') or [])} backend(s) from the directory  {est.get('peers', 0)} peer(s) may call here"
@@ -229,6 +239,23 @@ def run(a):
                 o["models"] = [m.strip() for m in models.split(",") if m.strip()]
             secret = opt(a, "--secret")
             key = opt(a, "--key")
+            fp, ca, nopin = opt(a, "--fingerprint"), opt(a, "--ca"), opt(a, "--no-pin", flag=True)
+            https = ep.lower().startswith("https://")
+            if sum(bool(x) for x in (fp, ca, nopin)) > 1:
+                sys.exit("--fingerprint, --ca and --no-pin exclude each other")
+            if (fp or ca) and not https:
+                sys.exit(f"--fingerprint and --ca pin the certificate of an https:// endpoint; {ep} is not one")
+            if fp or ca:
+                import maluos_tls
+                try:
+                    o["tls"] = {"fingerprint": maluos_tls.norm_fingerprint(fp)} if fp else {"ca_pem": maluos_tls.all_pem(ca)}
+                except maluos_tls.TlsError as e:
+                    sys.exit(str(e))
+            elif nopin:
+                o["tls"] = None
+            if remote and not https and urllib.parse.urlsplit(ep).hostname not in ("127.0.0.1", "::1", "localhost"):
+                print(f"note: {ep} is plain HTTP: the pairing key and every prompt cross the network unencrypted "
+                      "(on the host: sudo maluctl gateway expose --tls; then add it here as https:// with --fingerprint)", file=sys.stderr)
             if remote:
                 secret = secret or f"system/remote-{name}"
                 if key:
@@ -237,7 +264,9 @@ def run(a):
                     sys.exit(f"--key KEY required for a remote node (the host's `maluctl gateway key issue`), or an existing vault secret via --secret")
             sql(f"INSERT INTO maluos_backend (name, kind, endpoint, secret_ref, capacity, options) VALUES ({ql(name)}, {ql(kind)}, {ql(ep)}, {ql(secret)}, {ql(cap)}::jsonb, {ql(json.dumps(o))}::jsonb) "
                 f"ON CONFLICT (name) DO UPDATE SET kind=EXCLUDED.kind, endpoint=EXCLUDED.endpoint, secret_ref=EXCLUDED.secret_ref, capacity=EXCLUDED.capacity, options=maluos_backend.options || EXCLUDED.options, enabled=true")
-            print(f"backend {name} ({kind}) -> {ep}" + (f"  key: vault {secret}" if secret else "")); api("POST", "/v1/maluos/reload"); return 0
+            print(f"backend {name} ({kind}) -> {ep}" + (f"  key: vault {secret}" if secret else "")
+                  + ("" if not https else "  tls: the certificate with this fingerprint only" if fp else f"  tls: verified against {ca}" if ca else "  tls: verified against the system's authorities unless pinned before"))
+            api("POST", "/v1/maluos/reload"); return 0
         if sub in ("enable", "disable"):
             sql(f"UPDATE maluos_backend SET enabled={'true' if sub == 'enable' else 'false'} WHERE name={ql(name)}"); api("POST", "/v1/maluos/reload"); print(f"{name} {sub}d"); return 0
         if sub == "rm":
@@ -431,7 +460,8 @@ def share(a):
         print(f"share:       {'on' if sh.get('configured_enabled', sh.get('enabled')) else 'off'}" + ("" if sh.get("configured") else " (by the chassis rule)")
               + f"  contribution {sh.get('contribution')}  chassis {sh.get('chassis')} ({rule})"
               + ((f"  idle rule: contributing since {idle.get('since')}" if idle.get("idle") else "  idle rule: not contributing now (the person is at the keyboard, or no session)") if sh.get("contribution") == "idle" and sh.get("configured_enabled", sh.get("enabled")) else "")
-              + (f"  exposed on {ex.get('host')}:{ex.get('port')}" if ex.get("network") else f"  tcp on {ex.get('host')}:{ex.get('port')} only (not the network)" if ex.get("enabled")
+              + (f"  exposed on {ex.get('host')}:{ex.get('port')}" + (" (TLS)" if (ex.get("tls") or {}).get("fingerprint") else " (plain HTTP)") if ex.get("network")
+                 else f"  tcp on {ex.get('host')}:{ex.get('port')} only (not the network)" if ex.get("enabled")
                  else "  not exposed (sudo maluctl gateway expose)"))
         return 0
     if sub not in ("on", "off"):
@@ -628,8 +658,20 @@ def expose(cmd, a):
     if os.geteuid() != 0:
         raise GwError(f"{cmd} needs sudo")
     bind, port, force = opt(a, "--bind", "0.0.0.0"), int(opt(a, "--port", 11435)), opt(a, "--force", flag=True)
+    want_tls, no_tls, new_cert = opt(a, "--tls", flag=True), opt(a, "--no-tls", flag=True), opt(a, "--new-certificate", flag=True)
+    cert, key, names, min_tls = opt(a, "--cert"), opt(a, "--key"), opt(a, "--names"), opt(a, "--min-tls")
     if a:
         raise GwError(f"{cmd}: unknown argument {a[0]}")
+    if bool(cert) != bool(key):
+        raise GwError("--cert and --key go together")
+    if no_tls and (want_tls or cert or new_cert or names or min_tls):
+        raise GwError("--no-tls excludes --tls, --cert, --names, --new-certificate and --min-tls")
+    if min_tls and min_tls not in ("1.2", "1.3"):
+        raise GwError("--min-tls is 1.2 or 1.3")
+    # TLS by default wherever the listener faces a network that is not already encrypted: not on loopback, not on the
+    # estate's overlay (WireGuard). An operator behind a TLS proxy says --no-tls.
+    local = bind in ("127.0.0.1", "::1", "localhost")
+    secure = cmd == "expose" and not no_tls and bool(want_tls or cert or new_cert or not (local or bind == "overlay"))
     if cmd == "expose" and bind == "overlay":
         # Phase 13 slice 1b: the node API on the estate's network only; the config keeps the word, the gateway resolves it at every bind
         import yaml as _y
@@ -656,7 +698,15 @@ def expose(cmd, a):
                 keys = []
             if not keys:
                 raise GwError("no live key: issue one first (sudo maluctl gateway key issue --name NAME), or --force")
-        tcp.update({"enabled": True, "host": bind, "port": port})
+        tls = dict(tcp.get("tls") or {})
+        if secure:
+            tls.update(tls_install(cert, key, names, new_cert, bind))
+            tls["enabled"] = True
+            if min_tls:
+                tls["min_version"] = min_tls
+        else:
+            tls["enabled"] = False
+        tcp.update({"enabled": True, "host": bind, "port": port, "tls": tls})
     else:
         tcp["enabled"] = False
     conf["tcp"] = tcp
@@ -671,10 +721,84 @@ def expose(cmd, a):
     except GwError as e:
         print(f"recorded in {CONF}; the gateway is not running ({e})"); return 0
     ex = r.get("exposed") or {}
+    t = ex.get("tls") or {}
     if cmd == "expose" and not ex.get("enabled"):
-        raise GwError(f"the gateway could not listen on {bind}:{port} (journalctl -u maluos-gateway)")
+        raise GwError(f"the gateway could not listen on {bind}:{port}" + (f": TLS: {t['error']}" if t.get("error") else "") + " (journalctl -u maluos-gateway)")
+    if cmd == "expose" and secure and (not t.get("fingerprint") or t.get("error")):
+        raise GwError(f"the listener did not take the certificate: {t.get('error') or 'it is serving plain HTTP'} (journalctl -u maluos-gateway)")
     print(f"tcp listener {'on ' + str(ex.get('host')) + ':' + str(ex.get('port')) if ex.get('enabled') else 'off'}" + ("  (the network; keys required)" if ex.get("network") else ""))
+    if cmd == "expose" and t.get("fingerprint"):
+        print(f"tls:         on, TLS {t.get('min_version')} or later; the certificate {'is self-signed' if t.get('self_signed') else 'is issued by ' + str(t.get('issuer'))}, "
+              f"{t.get('days_left')} days left, for {', '.join(t.get('names') or []) or t.get('subject')}")
+        print(f"fingerprint: {t['fingerprint']}")
+        if t.get("self_signed"):
+            print(f"pair a desk or a front with it:  sudo maluctl gateway backend add NAME https://HOST:{ex.get('port')} --key KEY --fingerprint {t['fingerprint']}")
+    elif cmd == "expose" and ex.get("network"):
+        print("tls:         off: keys and prompts cross the network as plain HTTP (expose --tls, unless a TLS proxy stands in front)")
     return 0
+
+
+TLS_DIR = os.environ.get("MALUOS_GATEWAY_TLS_DIR", "/etc/maluos/gateway-tls")
+
+
+def tls_install(cert, key, names, new_cert, bind):
+    """The listener's certificate pair in TLS_DIR, readable by the gateway's user: the operator's (--cert/--key, checked
+    as a pair first), the one already there, or a self-signed one made here. Returns {cert, key} for gateway.yaml."""
+    import shutil, maluos_tls
+    os.makedirs(TLS_DIR, mode=0o755, exist_ok=True)
+    c, k = os.path.join(TLS_DIR, "server.crt"), os.path.join(TLS_DIR, "server.key")
+    tc, tk = c + ".new", k + ".new"
+    try:
+        if cert:
+            maluos_tls.check_pair(cert, key)
+            old = os.umask(0o077)
+            try:
+                shutil.copyfile(cert, tc); shutil.copyfile(key, tk)
+            finally:
+                os.umask(old)
+        elif new_cert or not (os.path.exists(c) and os.path.exists(k)):
+            extra = [n.strip() for n in (names or "").split(",") if n.strip()]
+            alt = maluos_tls.self_signed(tc, tk, names=maluos_tls.host_names([n for n in extra if not maluos_tls.is_address(n)]),
+                                         addresses=maluos_tls.host_addresses([n for n in extra if maluos_tls.is_address(n)] + ([bind] if maluos_tls.is_address(bind) else [])))
+            print(f"made a self-signed certificate for {alt}")
+        elif names:
+            raise GwError("--names applies when a certificate is made: add --new-certificate to replace the one in " + TLS_DIR)
+        if os.path.exists(tc):
+            try:
+                import pwd
+                gid = pwd.getpwnam(GATEWAY_USER).pw_gid
+                os.chown(tk, 0, gid); os.chown(tc, 0, gid)
+            except (KeyError, PermissionError):
+                pass
+            os.chmod(tk, 0o640); os.chmod(tc, 0o644)
+            os.replace(tk, k); os.replace(tc, c)
+    except maluos_tls.TlsError as e:
+        raise GwError(str(e))
+    finally:
+        for f in (tc, tk):
+            if os.path.exists(f):
+                os.unlink(f)
+    return {"cert": c, "key": k}
+
+
+def tls_words(t):
+    """A backend's TLS in a status line."""
+    if not t:
+        return ""
+    return "  tls: " + {"fingerprint": "pinned certificate", "ca": "pinned authority", "system": "system authorities"}.get(t.get("verify"), "?") + (f" ({t['error']})" if t.get("error") else "")
+
+
+def listener_words(ex):
+    t = ex.get("tls") or {}
+    if not ex.get("enabled"):
+        return "socket only" + (f"  (TLS asked for, not listening: {t['error']})" if t.get("error") else "")
+    out = f"tcp {ex.get('host')}:{ex.get('port')}"
+    if t.get("fingerprint"):
+        out += f"  TLS {t.get('min_version')}+  certificate sha256 {t['fingerprint']}  {'self-signed' if t.get('self_signed') else 'issued by ' + str(t.get('issuer'))}  {t.get('days_left')} days left"
+        out += f"  (replacement refused: {t['error']})" if t.get("error") else ""
+    else:
+        out += "  plain HTTP"
+    return out
 
 
 def node_cmd(a):
@@ -685,7 +809,7 @@ def node_cmd(a):
         print(f"node:        {st['node_name']}  {st['node_id']}  v{st['version']}  up {st['uptime_s']}s  api {st['api_version']}"
               + (f"  manager seen {st['last_manager_seen_at']}" if st.get("last_manager_seen_at") else "  no manager yet"))
         ex = st.get("exposed") or {}
-        print(f"listener:    {'tcp ' + str(ex.get('host')) + ':' + str(ex.get('port')) if ex.get('enabled') else 'socket only'}  share {'on' if (st.get('share') or {}).get('enabled') else 'off'}"
+        print(f"listener:    {listener_words(ex)}  share {'on' if (st.get('share') or {}).get('enabled') else 'off'}"
               f" ({(st.get('share') or {}).get('contribution')}, chassis {(st.get('share') or {}).get('chassis')})")
         print(f"machine:     {m.get('hostname')}  {m.get('os')}  {m.get('cpu_count')} cpus  mem {(m.get('memory_available') or 0) // 2**20}/{(m.get('memory_total') or 0) // 2**20} MB free"
               + (f"  gpus: {', '.join(g.get('model') or g.get('name') or '?' for g in m.get('gpus') or [])}" if m.get("gpus") else "  no gpu"))

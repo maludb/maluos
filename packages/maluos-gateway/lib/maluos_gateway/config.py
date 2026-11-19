@@ -4,7 +4,11 @@ import os
 CONFIG = os.environ.get("MALUOS_GATEWAY_CONFIG", "/etc/maluos/gateway.yaml")
 DEFAULTS = {
     "socket": "/run/maluos/gateway.sock",
-    "tcp": {"enabled": False, "host": "127.0.0.1", "port": 11435},
+    # tls: the network listener's own TLS (`maluctl gateway expose --tls`). enabled false = plain HTTP, for loopback, the
+    # estate's overlay, or a listener behind a TLS proxy. With TLS on the port serves HTTPS only; a certificate that does
+    # not load closes the listener, it never falls back to plain HTTP.
+    "tcp": {"enabled": False, "host": "127.0.0.1", "port": 11435,
+            "tls": {"enabled": False, "cert": "/etc/maluos/gateway-tls/server.crt", "key": "/etc/maluos/gateway-tls/server.key", "min_version": "1.2"}},
     "database": "maludb", "tenant": "maluos",
     "pg_host": "/var/run/postgresql", "pg_user": None, "pg_role": None,
     "identities": {},                 # linux user -> principal ref, when not user:<name>

@@ -1,2 +1,2 @@
 """maluos-gateway: the MaluOS inference gateway (Phase 6)."""
-VERSION = "0.6.1"
+VERSION = "0.7.0"
