@@ -123,12 +123,13 @@ check.
 - `tests/qcow2-boot-test.sh`: the hardened unit serving TLS, a host paired
   by fingerprint serving a chat, the report.
 
-## Not done
+## Not done, or left on purpose
 
 - **The security officer's expected ports.** Port 11435 is in no role's
   expected set, so a gateway exposed on the network is a finding until a
-  person adds `tcp/11435` to the agent's `expected_ports`. Left as it is:
-  exposing an API to the network is a change a person should confirm.
+  person adds `tcp/11435` to the agent's `expected_ports`. Decided
+  2026-11-19: it stays that way. Exposing an API to the network is a change
+  a person should confirm, and `expose` says so when it opens the port.
 - **An install plan key** to expose the gateway with TLS at first boot.
 - **Automatic renewal** of the self-signed certificate (ten years) or of an
   authority's (the client's tool, then `maluctl gateway reload`).

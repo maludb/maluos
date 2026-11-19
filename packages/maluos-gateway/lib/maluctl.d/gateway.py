@@ -735,6 +735,9 @@ def expose(cmd, a):
             print(f"pair a desk or a front with it:  sudo maluctl gateway backend add NAME https://HOST:{ex.get('port')} --key KEY --fingerprint {t['fingerprint']}")
     elif cmd == "expose" and ex.get("network"):
         print("tls:         off: keys and prompts cross the network as plain HTTP (expose --tls, unless a TLS proxy stands in front)")
+    if cmd == "expose" and ex.get("network") and not str(ex.get("host") or "").startswith("100.100."):
+        print(f"note:        in an estate the security officer reports tcp/{ex.get('port')} as an unexpected port until a person adds it to "
+              "that agent's expected_ports (Agent HR -> the agent -> config)")
     return 0
 
 
