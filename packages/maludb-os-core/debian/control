@@ -11,7 +11,7 @@ Package: maludb-os-core
 Architecture: amd64
 Depends: ${misc:Depends}, adduser, sudo, apache2, libapache2-mod-php, php-cli, php-pgsql, php-curl, php-gd,
  php-mbstring, php-xml, php-zip, nodejs (>= 20), npm, python3, postgresql-client-18 | postgresql-client,
- cron, jq, openssl, curl, iproute2, git, maludb-api, maluos-firstboot
+ cron, jq, openssl, curl, iproute2, git, maludb-api, maluos-firstboot (>= 0.1.23), ca-certificates
 Description: MaluDB Business OS kernel
  The kernel of the MaluDB Business OS: the estate (buildings, offices,
  desks), departments and people, the AI agent workforce (hiring, prompts,

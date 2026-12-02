@@ -1,3 +1,11 @@
+maluos-gateway (0.7.1) resolute; urgency=medium
+
+  * `maluctl gateway expose` on a network address says that the estate's
+    security officer reports the port until a person adds it to that
+    agent's expected ports (decided 2026-11-19: it stays a finding).
+
+ -- Edward Honour <ed@maludb.org>  Thu, 19 Nov 2026 12:00:00 +0000
+
 maluos-gateway (0.7.0) resolute; urgency=medium
 
   * TLS on the network listener itself (docs/gateway-tls.md). Until now TLS

@@ -375,7 +375,7 @@ sudo -n systemctl stop maluos-mock-ollama-7 2>/dev/null
 # --- Phase 13 slice 4 (the node side): the memory face on a server; the facts reach the mock; the holders and peers the office publishes
 installed maluos-memory && echo "  ok   maluos-memory" || { echo "  FAIL maluos-memory"; fail=1; }
 systemctl is-active --quiet maluos-memory.socket && maluctl memory status | grep -q 'shared nothing' && echo "  ok   the memory face is up, sharing nothing" || { echo "  FAIL memory face: $(maluctl memory status 2>&1 | head -3)"; sudo -n journalctl -u maluos-memory --no-pager | tail -5; fail=1; }
-sudo -n maluctl memory keys | grep -q 'estate-node-key' && sudo -n maluctl memory expose --bind overlay | grep -q 'listening on 100.100.0.1:11437' && sudo -n maluctl memory share org | grep -q 'shared: org' && echo "  ok   keys, expose on the overlay (100.100.0.1:11437), share org" || { echo "  FAIL memory keys/expose/share: $(sudo -n maluctl memory expose --bind overlay 2>&1 | tail -1)"; fail=1; }
+sudo -n maluctl memory keys | grep -q 'estate-node-key' && sudo -n maluctl memory expose --bind overlay | grep -q 'listening on 100.100.0.1:11437' && sudo -n maluctl memory share org | grep -q 'shared: org' && echo "  ok   keys, expose on the overlay (100.100.0.1:11437), share org" || { echo "  FAIL memory keys/expose/share: keys: $(sudo -n maluctl memory keys 2>&1 | tail -2 | tr '\n' ' ' | cut -c1-200) | expose: $(sudo -n maluctl memory expose --bind overlay 2>&1 | tail -1) | share: $(sudo -n maluctl memory share org 2>&1 | tail -1) | $(maluctl memory status 2>&1 | head -2 | tr '\n' ' ')"; sudo -n journalctl -u maluos-memory --no-pager | tail -6; fail=1; }
 srv_mem() { curl -fsS --max-time 5 http://127.0.0.1:18082/mock/memory | python3 -c "import json,sys; d=json.load(sys.stdin); f=d['facts'].get('inference:57') or {}; sys.exit(0 if ($1) else 1)" 2>/dev/null; }
 for i in $(seq 1 30); do srv_mem "f.get('shared')==['org'] and f.get('port')==11437" && break; sleep 2; done
 srv_mem "f.get('shared')==['org'] and f.get('port')==11437" && echo "  ok   the node's heartbeat carries the memory facts (shared org, port 11437); /mock/memory shows them" || { echo "  FAIL memory facts at the mock: $(curl -fsS --max-time 5 http://127.0.0.1:18082/mock/memory | head -c 300)"; fail=1; }
@@ -1492,6 +1492,42 @@ tok=$(sudo -n cat /var/lib/maluos/secrets/api.token 2>/dev/null); t0=$(date +%s)
   && echo "  ok   the office's own cluster stopped: the kernel reads its database as app_rw over TLS" || { echo "  FAIL kernel without the local cluster: $(sudo -n runuser -u www-data -- php -r 'require "/var/www/app/bootstrap.php"; echo db()->query("SELECT current_user")->fetchColumn();' 2>&1 | tail -1 | cut -c1-200)"; fail=1; }
 sudo -n maluctl estate report 2>/dev/null | grep -q "database: on localhost:$DP (verify-full)" && echo "  ok   the node's report says where its data is" || echo "  warn no database line in the estate report (the node is not enrolled on this boot)"
 sudo -n systemctl start postgresql@18-main
+fi
+# --- The office's own TLS (docs/web-tls.md): the same office with no proxy in front. The proxy address leaves
+# firstboot.yaml, tls.mode: self-signed joins it, and the real provisioning runs again: Apache ends TLS on 443 for the
+# office's names, port 80 redirects every caller but this host, the names go back to loopback, and the office's calls to
+# its own https URLs verify against this host's trust store. Last of all: nothing after it assumes the proxy.
+if [ -f /usr/lib/maluos/maludb_os_webtls.py ] && [ "$bosscheme" = https ]; then
+echo "== web tls: the office ends TLS itself (no proxy in front)"
+sudo -n python3 -c "import yaml; p='/etc/maluos/firstboot.yaml'; c=yaml.safe_load(open(p)); k=c['components']['maludb-os-core']; k.pop('proxy_address', None); k['tls']={'mode': 'self-signed'}; open(p,'w').write(yaml.safe_dump(c))"
+sudo -n maluctl provision --force > /tmp/webtls.log 2>&1
+for i in $(seq 1 40); do curl -fsS --max-time 10 https://app.$bosdom/api/v1/health >/dev/null 2>&1 && break; sleep 3; done
+sudo -n python3 -c "import json; k=json.load(open('/var/lib/maluos/firstboot/done'))['components']['maludb-os-core']; assert k['tls']['mode']=='self-signed' and not k['tls'].get('error') and k['hosts']['mode']=='loopback-tls' and k['proxy_address'] is None, (k['tls'], k['hosts'])" 2>/tmp/webtls.err \
+  && grep -qP "^127\.0\.0\.1\tapp\.$bosdom$" /etc/hosts && grep -q 'web tls: on, mode self-signed' /tmp/webtls.log \
+  && echo "  ok   provisioned again with tls.mode self-signed: the summary records it, the office's names are on loopback" || { echo "  FAIL web tls provisioning: $(tail -1 /tmp/webtls.err | cut -c1-200) | $(grep -i 'web tls\|warning' /tmp/webtls.log | tail -3 | tr '\n' ' ' | cut -c1-300)"; fail=1; }
+# the provisioning restarted the kernel's web unit: under emulation its first page takes minutes (as the /login check above waits)
+for i in $(seq 1 40); do wl=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 https://app.$bosdom/login); [ "$wl" = 200 ] && break; sleep 10; done
+wh=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://app.$bosdom/api/v1/health)
+[ "$wh" = 200 ] && [ "$wl" = 200 ] \
+  && echo "  ok   https on the office's names with no proxy: the API and the sign-in page answer, verified by curl against this host's trust store" || { echo "  FAIL https on the office: health $wh, login $wl: $(curl -s -o /dev/null -D - --max-time 20 https://app.$bosdom/login | tr -d '\r' | grep -i '^location' | cut -c1-160) $(curl -sS -o /dev/null --max-time 20 https://app.$bosdom/login 2>&1 | tail -1 | cut -c1-200) $(sudo -n tail -2 /var/log/apache2/tls-error.log 2>/dev/null | grep -v AH01906 | cut -c1-240)"; fail=1; }
+wp=$(sudo -n runuser -u www-data -- php -r '$r = @file_get_contents("https://app.'$bosdom'/api/v1/health"); echo $r === false ? "refused: " . (error_get_last()["message"] ?? "") : "verified";' 2>&1 | tail -1)
+[ "$wp" = verified ] && echo "  ok   PHP as the web user reaches the office's own https URL with the certificate verified (the kernel's calls to itself)" || { echo "  FAIL PHP to the office's own https URL: $(echo "$wp" | cut -c1-300)"; fail=1; }
+lan=$(hostname -I | awk '{print $1}')
+curl -s -o /dev/null -D /tmp/webtls.h --max-time 10 --resolve app.$bosdom:80:$lan "http://app.$bosdom/login?next=1"; tr -d '\r' < /tmp/webtls.h | grep -q '^HTTP/1.1 308' && tr -d '\r' < /tmp/webtls.h | grep -q "^Location: https://app.$bosdom/login?next=1$" \
+  && [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://127.0.0.1:8080/api/v1/health)" = 200 ] && ! curl -s -o /dev/null --max-time 10 --tls-max 1.1 https://app.$bosdom/ \
+  && echo "  ok   port 80 from the network redirects to https (308, the path and the query kept); the internal port still answers on loopback; TLS 1.1 is refused" || { echo "  FAIL the redirect: $(head -3 /tmp/webtls.h | tr -d '\r' | tr '\n' ' ')"; fail=1; }
+wfp=$(maluctl web tls status --json | python3 -c 'import json,sys; s=json.load(sys.stdin); c=s["certificate"]; assert s["enabled"] and s["mode"]=="self-signed" and c["self_signed"] and c["days_left"]==824 and c["missing"]==[] and not c["pending"], s; print(c["fingerprint"])' 2>/dev/null)
+[ ${#wfp} = 64 ] && [ "$(sudo -n stat -c '%a %U' /etc/maluos/web-tls/server.key)" = '600 root' ] && maluctl web tls status | grep -q 'web tls:     on, mode self-signed, port 443' \
+  && python3 -c "
+import sys; sys.path.insert(0, '/usr/lib/maluos')
+from maluos_estate import collectors as C
+w = [x for x in C.certificates() if x['name'] == 'web']; assert w == [{'name': 'web', 'port': 443, 'days': 824}], w" 2>/tmp/webtls.err \
+  && echo "  ok   maluctl web tls status reads the certificate served (self-signed, 825 days, every name covered, the key root's); the node's report names it" || { echo "  FAIL web tls status or report: $(maluctl web tls status 2>&1 | head -3 | tr '\n' ' ' | cut -c1-300) $(tail -1 /tmp/webtls.err | cut -c1-200)"; fail=1; }
+sudo -n maluctl web tls renew > /tmp/webtls-renew.log 2>&1
+# a graceful reload of a prefork Apache under emulation takes its time: wait for the new certificate
+for i in $(seq 1 30); do wfp2=$(maluctl web tls status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["certificate"]["fingerprint"])' 2>/dev/null); [ ${#wfp2} = 64 ] && [ "$wfp2" != "$wfp" ] && break; sleep 4; done
+[ ${#wfp2} = 64 ] && [ "$wfp2" != "$wfp" ] && [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://app.$bosdom/api/v1/health)" = 200 ] \
+  && echo "  ok   maluctl web tls renew: a new certificate served after a reload, trusted by this host again" || { echo "  FAIL web tls renew: old $wfp new $wfp2; apache $(systemctl is-active apache2); $(tail -2 /tmp/webtls-renew.log | tr '\n' ' ' | cut -c1-300) $(sudo -n tail -4 /var/log/apache2/error.log | cut -c1-200 | tr '\n' ' ')"; fail=1; }
 fi
 sudo -n maluctl status | sed 's/^/  maluctl: /'
 exit $fail

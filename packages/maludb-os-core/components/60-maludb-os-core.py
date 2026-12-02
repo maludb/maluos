@@ -10,6 +10,13 @@ Configuration (firstboot.yaml -> components.maludb-os-core):
   proxy_address             https only: the proxy's address as this host sees it (192.168.100.1); the office's names
                             go to it in /etc/hosts, never to loopback, where nothing serves https; absent: no line is
                             written and the summary says so (docs/phase13-estate-behind-a-proxy.md, part 2)
+  tls                       https with no proxy in front: this server ends TLS itself on port 443 and port 80 redirects
+                            (docs/web-tls.md); not with proxy_address. The office's names then stay on loopback.
+    mode: acme              a certificate issued and renewed by Apache (Let's Encrypt, or tls.authority: an ACME
+                            directory URL of the company's own); tls.email is the contact; the names must resolve
+                            to this server from the authority and port 80 must be reachable
+    mode: files             the company's certificate: tls.cert (the full chain) and tls.key, copied to /etc/maluos/web-tls
+    mode: self-signed       made here for the names and *.<domain>, trusted by this host; browsers must be told
   admin_email, admin_name   the first super-admin (default admin@<domain>)
   admin_password            optional; generated and stored otherwise
   model_key, model_name, model_provider_id   the first model registry row
@@ -168,10 +175,35 @@ def provision(ctx):
     elif scheme == "https" and proxy_address and str(cfg.get("proxy_address")).strip() != proxy_address:
         log(f"proxy_address {cfg.get('proxy_address')} resolves to {proxy_address}")
 
+    import maludb_os_webtls as WT
+    try:
+        tls_settings, _why = WT.wanted(cfg)
+    except WT.WebTlsError as e:
+        log(f"warning: {e}; this server does not end TLS itself"); tls_settings = None
+
+    def web_tls(first=False):
+        """The TLS front for the office's names as they are now (again after the applications' names are known).
+        A failure leaves port 80 answering and is logged: the office is not healthy under https until it is fixed."""
+        if tls_settings is None:
+            if WT.disable(log=log):
+                subprocess.run(["systemctl", "restart", "apache2"], check=False)
+            return None
+        try:
+            state, changed = WT.apply(domain, A.office_upstreams(domain), tls_settings, log=log)
+        except (WT.WebTlsError, Exception) as e:                          # noqa: BLE001
+            log(f"warning: web tls: {e}")
+            return {"mode": tls_settings["mode"], "error": str(e)[:300]}
+        if changed and not first:
+            subprocess.run(["systemctl", "restart", "apache2"], check=False)
+        return state
+
     def point_names(all_names):
         """/etc/hosts for the office's names (the four, then the applications' once installed)."""
         text = open("/etc/hosts").read()
-        if scheme == "https":
+        if scheme == "https" and tls_settings is not None:
+            new, changed = A.office_hosts(text, all_names, "127.0.0.1")   # this server answers https itself
+            how = "loopback-tls"
+        elif scheme == "https":
             new, changed = A.office_hosts(text, all_names, proxy_address)
             how = f"proxy {proxy_address}" if proxy_address else "none"
         else:
@@ -186,6 +218,7 @@ def provision(ctx):
         return how
     hosts_mode = point_names(names)
     hosts_note = {"loopback": "the kernel's names on loopback (http)",
+                  "loopback-tls": "the kernel's names on loopback (https: this server ends TLS itself)",
                   "none": "https without proxy_address: no /etc/hosts line for the office's names; set components.maludb-os-core.proxy_address "
                           "(the proxy's address as this host sees it) or give the names to this host's DNS, else the office cannot reach its own URLs"}.get(
                       hosts_mode, f"the kernel's names at the proxy's address {proxy_address} (https)")
@@ -328,6 +361,7 @@ def provision(ctx):
     r = subprocess.run(["apache2ctl", "configtest"], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError("apache configtest failed: " + r.stderr[-300:])
+    tls_state = web_tls(first=True)            # the restart below loads its modules and the site
     subprocess.run(["systemctl", "daemon-reload"], check=False)
     subprocess.run(["systemctl", "enable", "--now", "--quiet", "apache2", "cron"], check=False)
     subprocess.run(["systemctl", "restart", "apache2"], check=False)
@@ -393,9 +427,20 @@ def provision(ctx):
     log("names the office needs: " + " ".join(names))
     if scheme == "https" and names != [domain, f"www.{domain}", f"app.{domain}", f"os.{domain}"]:
         point_names(names)                     # the applications' names join the block (and leave any loopback line the installer wrote)
+    if tls_settings is not None:
+        if names != [domain, f"www.{domain}", f"app.{domain}", f"os.{domain}"]:
+            tls_state = web_tls() or tls_state  # the applications' names join the front (and the ACME certificate)
+        if tls_state and not tls_state.get("error") and tls_settings["mode"] == "acme":
+            got = WT.wait_issued(domain, log=log)
+            tls_state["issued"] = bool(got)
+            log(f"web tls: the certificate is issued by {got['issuer']} ({got['days_left']} days)" if got else
+                "warning: web tls: no certificate from the authority yet. The names must resolve to this server from the authority and "
+                "port 80 must be reachable; Apache keeps trying (`maluctl web tls status`, /var/log/apache2/error.log)")
+        elif tls_state and not tls_state.get("error"):
+            log(f"web tls: on, mode {tls_settings['mode']}; port 80 redirects to https")
 
     return {"domain": domain, "scheme": scheme, "urls": {"os": f"{scheme}://os.{domain}", "app": f"{scheme}://app.{domain}"},
             "database": DB, "memory_database": MEM_DB, "admin_email": admin_email,
             "admin_password_file": pw_file if os.path.exists(pw_file) else None,
             "apps": apps, "names": names, "healthy": True,
-            "landing": landing_state, "door": door, "proxy_address": proxy_address, "hosts": {"mode": hosts_mode, "address": proxy_address if hosts_mode.startswith("proxy") else ("127.0.0.1" if hosts_mode == "loopback" else None), "note": hosts_note}}
+            "landing": landing_state, "door": door, "tls": tls_state, "proxy_address": proxy_address, "hosts": {"mode": hosts_mode, "address": proxy_address if hosts_mode.startswith("proxy") else ("127.0.0.1" if hosts_mode.startswith("loopback") else None), "note": hosts_note}}

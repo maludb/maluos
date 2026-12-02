@@ -106,6 +106,20 @@ class Schema(unittest.TestCase):
         p = load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.local, scheme: https, proxy_address: 192.168.100.1}}}\n")
         self.assertEqual(p["firstboot"]["components"]["maludb-os-core"]["proxy_address"], "192.168.100.1")
         load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.local, scheme: https, proxy_address: proxy.lan}}}\n")
+        # an office that ends TLS itself (docs/web-tls.md)
+        p = load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.com, scheme: https, tls: {mode: acme, email: it@x.com}}}}\n")
+        self.assertEqual(p["firstboot"]["components"]["maludb-os-core"]["tls"]["mode"], "acme")
+        load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.com, scheme: https, tls: self-signed}}}\n")
+        for tls, msg in (("{mode: letsencrypt}", "must be acme, files or self-signed"), ("{mode: files, cert: /root/a.crt}", "needs tls.cert and tls.key")):
+            with self.assertRaises(P.PlanError) as cm:
+                load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.com, scheme: https, tls: " + tls + "}}}\n")
+            self.assertIn(msg, str(cm.exception))
+        with self.assertRaises(P.PlanError) as cm:
+            load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.com, scheme: http, tls: {mode: acme}}}}\n")
+        self.assertIn("needs scheme: https", str(cm.exception))
+        with self.assertRaises(P.PlanError) as cm:
+            load(MINIMAL + "  firstboot: {components: {maludb-os-core: {enabled: true, domain: x.com, scheme: https, proxy_address: 10.0.0.1, tls: {mode: acme}}}}\n")
+        self.assertIn("two different offices", str(cm.exception))
         for bad, msg in (("{enabled: true}", "domain is required"),
                          ("{enabled: true, domain: x.local, scheme: https, proxy_address: 'not an address'}", "neither an address nor a host name"),
                          ("true", "domain is required"),

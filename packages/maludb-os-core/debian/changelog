@@ -1,3 +1,18 @@
+maludb-os-core (2026.11.13maluos3) resolute; urgency=medium
+
+  * The office's own TLS, for an office with no reverse proxy in front
+    (docs/web-tls.md): components.maludb-os-core.tls with mode acme (Apache's
+    mod_md, Let's Encrypt or the company's own ACME authority), files (the
+    company's certificate) or self-signed. Apache ends TLS on port 443 for
+    the office's names and passes each request to the virtual hosts of
+    port 80, which are unchanged; an application server's names are passed
+    to its address. Port 80 redirects every caller but this host. The
+    office's names stay on loopback.
+  * `maluctl web tls`: status, install (a replaced certificate), renew,
+    refresh.
+
+ -- Edward Honour <ed@maludb.org>  Thu, 19 Nov 2026 12:00:00 +0000
+
 maludb-os-core (2026.11.13maluos1) resolute; urgency=medium
 
   * The kernel at its main, commit 58dc9f5 (2026-11-13): application

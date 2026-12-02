@@ -1,3 +1,10 @@
+maluos-firstboot (0.1.24) resolute; urgency=medium
+
+  * firstboot.yaml documents components.maludb-os-core.tls (an office that
+    ends TLS itself).
+
+ -- Edward Honour <ed@maludb.org>  Thu, 19 Nov 2026 12:00:00 +0000
+
 maluos-firstboot (0.1.23) resolute; urgency=medium
 
   * /usr/lib/maluos/maluos_tls.py: one helper for the certificates of

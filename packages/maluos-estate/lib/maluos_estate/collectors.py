@@ -219,11 +219,14 @@ def inodes():
 
 
 GATEWAY_CONF = os.environ.get("MALUOS_GATEWAY_CONFIG", "/etc/maluos/gateway.yaml")
+WEB_TLS_SITE = os.environ.get("MALUOS_WEB_TLS_SITE", "/etc/apache2/sites-enabled/maludb-os-tls.conf")
+WEB_TLS_PORT = 443
 
 
-def certificates(conf=None):
+def certificates(conf=None, web_site=None, web_port=None):
     """The certificates of this host's own TLS listeners other than PostgreSQL's (that one is postgres.certificate_days):
-    a name, the port and the days left. Today the gateway's network listener (maluos-gateway 0.7.0, tcp.tls); the
+    a name, the port and the days left: the gateway's network listener (maluos-gateway 0.7.0, tcp.tls) and the office's
+    own web TLS (maludb-os-core, docs/web-tls.md); the
     applications' door joins with Phase 14 slice 5. days is None when the certificate cannot be read."""
     out = []
     try:
@@ -236,7 +239,27 @@ def certificates(conf=None):
                         "days": cert_days(tls.get("cert") or "/etc/maluos/gateway-tls/server.crt")})
     except (OSError, ValueError, TypeError, ImportError):
         pass
+    # the office's own TLS (maludb-os-core, docs/web-tls.md): the certificate Apache presents, whoever issued it
+    if os.path.exists(WEB_TLS_SITE if web_site is None else web_site):
+        out.append({"name": "web", "port": WEB_TLS_PORT if web_port is None else web_port,
+                    "days": served_cert_days(WEB_TLS_PORT if web_port is None else web_port)})
     return out
+
+
+def served_cert_days(port, host="127.0.0.1", now=None):
+    """The days left of the certificate a local TLS listener presents (not verified: this reads it, it does not
+    trust it); None when nothing answers or it cannot be read."""
+    import ssl, subprocess
+    try:
+        pem = ssl.get_server_certificate((host, int(port)), timeout=5)
+        r = subprocess.run(["openssl", "x509", "-enddate", "-noout"], input=pem, capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"notAfter=(.+)", r.stdout)
+    if r.returncode != 0 or not m:
+        return None
+    end = time.mktime(time.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z")) - time.timezone
+    return int((end - (now or time.time())) // 86400)
 
 
 def linux():

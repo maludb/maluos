@@ -361,7 +361,7 @@ def database_errors(fb):
 def component_errors(comps):
     """firstboot.components: a mapping (enabled and the component's own keys) or a bool per component, passed
     through to firstboot.yaml. The Business OS kernel ships off (reconciliation R5); a plan that turns it on
-    names the domain, and its scheme, proxy_address and email are checked when given."""
+    names the domain, and its scheme, proxy_address, tls and email are checked when given."""
     errs = []
     if not isinstance(comps, dict):
         return [f"firstboot.components must be a mapping of component name to its settings, got {comps!r}"]
@@ -383,6 +383,23 @@ def component_errors(comps):
         proxy = spec.get("proxy_address")
         if proxy not in (None, "") and not re.match(r"^([0-9.]{7,15}|[0-9A-Fa-f:]{2,39}|[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*)$", str(proxy)):
             errs.append(f"{where}.proxy_address {proxy!r} is neither an address nor a host name (the proxy as the office sees it, like 192.168.100.1)")
+        tls = spec.get("tls")
+        if isinstance(tls, str):
+            tls = {"mode": tls}
+        if tls not in (None, "", {}, False):
+            if not isinstance(tls, dict):
+                errs.append(f"{where}.tls must be a mapping with mode: acme | files | self-signed")
+            else:
+                mode = str(tls.get("mode") or "").lower().replace("_", "-")
+                if mode not in ("", "off", "none", "acme", "files", "self-signed"):
+                    errs.append(f"{where}.tls.mode must be acme, files or self-signed, got {tls.get('mode')!r}")
+                elif mode not in ("", "off", "none"):
+                    if spec.get("scheme") != "https":
+                        errs.append(f"{where}.tls needs scheme: https (this server ends TLS itself)")
+                    if proxy not in (None, ""):
+                        errs.append(f"{where}.tls and proxy_address are two different offices: TLS ends on this server (tls) or at the proxy (proxy_address)")
+                    if mode == "files" and not (tls.get("cert") and tls.get("key")):
+                        errs.append(f"{where}.tls.mode files needs tls.cert and tls.key (paths on the installed system)")
         email = spec.get("admin_email") or ""
         if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(email)):
             errs.append(f"{where}.admin_email {email!r} is not an email address")

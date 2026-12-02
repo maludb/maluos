@@ -1,3 +1,12 @@
+maluos-office-setup (0.1.5) resolute; urgency=medium
+
+  * references/topologies.md: topology C (TLS on the office itself, no
+    proxy) is something the office can do by firstboot.yaml
+    (maludb-os-core 2026.11.13maluos2); the plugin's questions do not
+    cover it yet.
+
+ -- Edward Honour <ed@maludb.org>  Thu, 19 Nov 2026 12:00:00 +0000
+
 maluos-office-setup (0.1.4) resolute; urgency=medium
 
   * Application servers (MaluOS Phase 14 slice 3).
