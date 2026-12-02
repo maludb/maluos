@@ -103,6 +103,13 @@ ok(L(report={"linux": {"reboot_required_days": 9}}) == {"reboot": "warning"} and
 ok(L(report={"linux": {"clock_synced": False}}) == {"clock": "warning"} and L(report={"linux": {"clock_synced": None}}) == {}, "an unsynchronised clock warns; an unknown one does not")
 ok(L(report={"linux": {"inodes": {"mount": "/var", "used_pct": 93}}}) == {"inodes": "warning"}, "inodes over 90 % warn")
 ok(L(report={"memory": {"total_mb": 16000, "available_mb": 400}}) == {"memory": "warning"}, "memory under 5 % available warns")
+GWC = lambda days, **kw: {"linux": {"certificates": [dict({"name": "gateway", "port": 11435, "days": days}, **kw)]}}
+ok(L(report=GWC(400)) == {} and L(report=GWC(20)) == {"certificate:gateway": "warning"} and L(report=GWC(3)) == {"certificate:gateway": "failed"} and L(report=GWC(-1)) == {"certificate:gateway": "failed"},
+   "a listener's certificate: fine at 400 days, warns under thirty, fails under seven or expired")
+ok(L(report=GWC(None)) == {"certificate:gateway": "warning"} and L(report=GWC(3, name="x; drop")) == {} and L(report={"linux": {"certificates": ["x", None]}}) == {},
+   "one that cannot be read warns; a name that is not a listener's name, or a row that is not one, is ignored")
+ok([c.detail for c in W.linux_checks(node(report=GWC(20)), [], {}, {}, NOW) if c.check == "certificate:gateway"][0].endswith("the certificate of the gateway listener (port 11435) expires in 20 days."),
+   "its sentence names the listener, the port and the days")
 ok(W.applies("watch_linux", node()) and not W.applies("watch_linux", node(kind="inference")), "the Linux administrator watches server nodes")
 
 print("== security")

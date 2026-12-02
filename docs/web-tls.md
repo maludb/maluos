@@ -96,7 +96,7 @@ a kernel server.
 
 ## What is built and proven
 
-- maludb-os-core 2026.11.13maluos3 (`maludb_os_webtls.py`, `maluctl web`),
+- maludb-os-core 2026.11.19maluos1 (the kernel at 0e10ec7: the watching agent reads the certificates) (`maludb_os_webtls.py`, `maluctl web`),
   maluos-estate 0.10.3, maluos-installer 0.3.9, maluos-firstboot 0.1.24.
 - `tests/web-tls-local-test.sh`, fifteen checks on a private Apache: the
   front, an application server's name, the redirect, TLS 1.1 refused, the

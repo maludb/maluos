@@ -14,6 +14,7 @@ Thresholds live in the agent's versioned runtime_config (`thresholds`, `expected
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 HEARTBEAT_S = 60
@@ -32,6 +33,7 @@ DEFAULTS = {
     "silent_heartbeats": 3,
     "disk_pct_warn": 85, "disk_pct_fail": 95, "disk_days_warn": 14, "disk_days_fail": 3, "disk_trend_min_hours": 6,
     "inodes_pct_warn": 90, "reboot_days_warn": 7, "memory_available_pct_warn": 5,
+    "certificate_days_warn": 30, "certificate_days_fail": 7,
     # security
     "failed_logins_warn": 20, "failed_logins_fail": 200, "failed_logins_one_source_warn": 10,
     "security_updates_days_warn": 3,
@@ -202,6 +204,18 @@ def linux_checks(node: dict, samples: list[dict], thr: dict, prev: dict, now_s: 
         if ino:
             out.append(Check("linux", "inodes", _level(ino.get("used_pct"), _thr(thr, "inodes_pct_warn")),
                              f"{n}: {ino.get('used_pct')} % of the inodes on {ino.get('mount')} are used.", {"used_pct": ino.get("used_pct")}))
+        # The certificates of the node's own TLS listeners other than PostgreSQL's (the database administrator's): the
+        # gateway's network listener today (maluos-estate 0.10.2). One check per listener, named by it.
+        for c in lx.get("certificates") or []:
+            if not isinstance(c, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,40}", str(c.get("name") or "")):
+                continue
+            days, what = c.get("days"), f"the certificate of the {c['name']} listener" + (f" (port {int(c['port'])})" if isinstance(c.get("port"), int) else "")
+            if not isinstance(days, (int, float)) or isinstance(days, bool):
+                out.append(Check("linux", "certificate:" + c["name"], "warning", f"{n}: {what} cannot be read.", {"days": None}))
+                continue
+            days = int(days)
+            out.append(Check("linux", "certificate:" + c["name"], _level(days, _thr(thr, "certificate_days_warn"), _thr(thr, "certificate_days_fail"), low=True),
+                             f"{n}: {what} expires in {days} days." if days >= 0 else f"{n}: {what} expired {-days} days ago.", {"days": days}))
     m = rep.get("memory") if isinstance(rep.get("memory"), dict) else None
     if m and m.get("total_mb"):
         avail = round(100 * float(m.get("available_mb") or 0) / float(m["total_mb"]))

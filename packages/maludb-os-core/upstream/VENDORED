@@ -1,5 +1,5 @@
 repository: https://github.com/maludb/maludb-os-core
-ref: main
-commit: 58dc9f5
-version: 2026.11.13
-vendored: 2026-11-13
+ref: gateway-tls
+commit: 0e10ec7
+version: 2026.11.19
+vendored: 2026-12-02
