@@ -1,0 +1,11 @@
+{
+  "name": "maluos-database-setup",
+  "version": "0.1.0",
+  "description": "Makes a freshly installed MaluOS server the database server of an office: PostgreSQL 18 with the MaluDB engine for the kernel and the memory system, on its own machine. An interview asks for the server's name on the LAN and the servers that may connect, then configures and provisions it, proves the path an office takes (TLS, the admin role, a database from the engine's template) and hands over the two files the office needs. Every step is a small reviewed script; the whole thing is resumable.",
+  "author": {
+    "name": "Edward Honour"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/maludb/maluos",
+  "keywords": ["maluos", "maludb", "postgresql", "database-server", "setup", "provisioning"]
+}

@@ -1,0 +1,15 @@
+#!/bin/bash
+# maluos-database-setup: start Claude Code on this server with the database-setup plugin loaded and the
+# interview running. Run as the operator (maluos), not as root.
+#
+#   maluos-database-setup                   the setup interview (/database-setup)
+#   maluos-database-setup /database-check   the state report only
+#   maluos-database-setup --shell           Claude Code with the plugin loaded, no skill started
+set -euo pipefail
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+export PATH="$HOME/.local/bin:$PATH"
+[ "$(id -u)" -ne 0 ] || { echo "run this as the operator account (maluos), not as root; the scripts elevate themselves" >&2; exit 1; }
+command -v claude >/dev/null 2>&1 || { echo "Claude Code is not installed for $(id -un): run  maluctl database-setup  (it installs it), or  curl -fsSL https://claude.ai/install.sh | bash" >&2; exit 1; }
+[ -f /etc/maluos/firstboot.yaml ] || echo "warning: /etc/maluos/firstboot.yaml is missing; this does not look like a MaluOS server" >&2
+if [ "${1:-}" = "--shell" ]; then exec claude --plugin-dir "$ROOT"; fi
+exec claude --plugin-dir "$ROOT" "${1:-/database-setup}"

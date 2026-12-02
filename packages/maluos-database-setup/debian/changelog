@@ -1,0 +1,13 @@
+maluos-database-setup (0.1.0) resolute; urgency=medium
+
+  * The database server of an office set up by Claude Code
+    (docs/database-setup.md): the plugin maluos-database-setup with the
+    skills /database-setup and /database-check and five scripts
+    (preflight, configure, provision, verify, export) over first boot's
+    `role: database-server`; `maluctl database-setup`; the launcher
+    maluos-database-setup; a sudoers rule for exactly the scripts.
+  * A server that first boot already made an ordinary server is refused
+    until its cluster is started again (--reset-cluster, the host's name
+    typed by the operator); an office is always refused.
+
+ -- Edward Honour <ed@maludb.org>  Wed, 02 Dec 2026 20:00:00 +0000
