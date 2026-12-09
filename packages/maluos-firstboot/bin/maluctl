@@ -11,6 +11,9 @@
   maluctl db status                   where the data is: this host's cluster, or the estate's database server
   maluctl db psql [DATABASE] [ARGS]   a psql session there (the local superuser, or the database server's admin role)
   maluctl db export DIR               on a database server: the admin credential and the certificate, for an office's plan
+  maluctl db upgrade [--check]        after an engine package upgrade: ALTER EXTENSION maludb_core UPDATE in every database
+                                      of this host's cluster (the template too) and the tenant views rebuilt; --check only
+                                      reports. Run it where the cluster is (on the database server for an estate's data)
   maluctl <plugin> ...                subcommands from /usr/lib/maluos/maluctl.d (e.g. secret)
 """
 import json, os, secrets, subprocess, sys, urllib.request
@@ -197,21 +200,35 @@ def cmd_db(args):
                     "# that this server's certificate carries; add others with database_server.names here. Not the overlay name.\n"
                     f"database_server:\n  host: {lan}\n  port: {ds.get('port')}\n  admin: {ds.get('admin')}\n"
                     "  credential: file:/PATH/TO/db-admin.txt\n  sslmode: verify-full\n  ca: file:/PATH/TO/db-ca.pem\n")
-        if st.get("listener") and st.get("token_file") and os.path.exists(st["token_file"]):
-            lcfg = cfg.get("listener") or {}
-            ltok = os.path.join(out, "listener-token.txt")
-            with open(os.open(ltok, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(open(st["token_file"]).read().strip() + "\n")
-            reach = str(lcfg.get("host") or "127.0.0.1")
-            with open(frag, "a") as f:
-                f.write("# the engine's listener stays with the data: the office's agents reach it here" +
-                        ("" if reach not in ("127.0.0.1", "localhost", "::1") else " (set listener.host on this server first: it listens on loopback only)") + "\n"
-                        f"listener:\n  url: http://{lan}:{lcfg.get('port', 5329)}\n  token: file:/PATH/TO/listener-token.txt\n")
-            print(f"{ltok}   the listener's bearer token")
+        # The engine's listener is not part of the hand-over: on a database server it listens on loopback only
+        # (a database server is reached through the application servers; the owner, 2026-12-09).
+        stale = os.path.join(out, "listener-token.txt")
+        if os.path.exists(stale):
+            os.remove(stale)        # written by an export before 0.1.26
         print(f"{cred}   the admin role's password (keep it off shared media once the office has booted)")
         print(f"{ca}     this server's certificate (public)  {ds.get('fingerprint')}")
         print(f"{frag}   the office's database_server block")
         return 0
+    if sub == "upgrade":
+        check = "--check" in args[1:]
+        try:
+            want, rows = mp.upgrade_engine(check_only=check)
+        except RuntimeError as e:
+            print(f"maluctl db upgrade: {e}", file=sys.stderr); return 1
+        print(f"engine packages on this host: maludb_core {want}")
+        bad = 0
+        for r in rows:
+            behind = r["now"] != want or any(not x.endswith("=" + want) for x in r["schemas"])
+            mark = "FAIL" if r["error"] else ("old " if behind else "ok  ")
+            bad += 1 if (r["error"] or (behind and not check)) else 0
+            moved = f"{r['was']} -> {r['now']}" if r["was"] != r["now"] else str(r["now"])
+            print(f"  {mark} {r['database']}: {moved}" + (f"  schemas: {', '.join(r['schemas'])}" if r["schemas"] else "")
+                  + (f"\n       {r['error']}" if r["error"] else ""))
+        if not rows:
+            print("  no database of this cluster has the engine")
+        if check and any(r["now"] != want or any(not x.endswith("=" + want) for x in r["schemas"]) for r in rows):
+            print("behind: run `sudo maluctl db upgrade`"); return 1
+        return 1 if bad else 0
     print(__doc__); return 2
 
 
