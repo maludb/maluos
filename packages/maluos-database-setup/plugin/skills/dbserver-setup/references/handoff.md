@@ -1,4 +1,6 @@
-# What the office does with the two files
+# What the other servers do with the two files
+
+`handoff.py` prints the steps for each server; this is the background to them.
 
 `export.sh` (which runs `maluctl db export`) writes into a root-only directory:
 
@@ -8,6 +10,7 @@
 | `db-ca.pem` | this server's certificate; the office verifies the connection against it | no |
 | `database-server.yaml` | the `database_server` block for the office's configuration, with this server's name and port | no |
 | `listener-token.txt` | the bearer token of the engine's listener, when it runs here | yes |
+| `CONNECT.md` | `handoff.py --write`: the instructions for the other servers | no |
 
 ## On the kernel server
 
@@ -30,7 +33,7 @@ when it cannot:
 
 | It says | Fix, on the database server |
 |---|---|
-| the name is not in the certificate | `configure.py --apply --names … --new-certificate`, `provision.sh`, `export.sh` again |
+| the name is not in the certificate | `configure.py --apply --names … --new-certificate`, `provision.sh`, `export.sh` and `handoff.py` again |
 | this server's address is not admitted | `configure.py --apply --add-client <that server's address>`, `provision.sh` |
 | the password is wrong | the file is stale: `export.sh` again and copy it again |
 | nothing listens / timeout | `verify.py` here (the listen address, the firewall), then the network between the two |

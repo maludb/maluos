@@ -1,5 +1,25 @@
 # The database server set up by Claude Code (maluos-database-setup, 2026-12-02)
 
+> **Since 0.2.0 (2026-12-09) the plugin is vendored.** Its source of truth is
+> [maludb/maluos-dbserver-setup](https://github.com/maludb/maluos-dbserver-setup); the package carries a copy
+> (`packages/maluos-database-setup/plugin`, taken by `scripts/vendor-maluos-dbserver-setup.sh REF`, recorded
+> in `plugin/VENDORED`) and is never edited here. What changed for a reader of this page:
+>
+> - The plugin is named `maluos-dbserver-setup` and lives under
+>   `/usr/share/maluos/claude-plugins/maluos-dbserver-setup`; its skills are `/dbserver-setup`,
+>   `/dbserver-check` and `/dbserver-connect`. The package, `maluctl database-setup` and the launcher
+>   `maluos-database-setup` keep their names.
+> - One confirmation instead of an interview.
+> - No superuser but `postgres` on a database server: `configure` writes `operators: []` and `provision`
+>   drops the logins first boot up to 0.1.24 made for the server's Linux accounts (the cause of
+>   `must be able to SET ROLE "maluos"` on an office's first provisioning). First boot 0.1.25 no longer
+>   makes them.
+> - `maluctl database-setup roles` and `maluctl database-setup connect` are new; the export also writes
+>   `db-server.json`, which `maluos-appserver-setup` reads on the other server.
+> - `tests/database-setup-local-test.sh` runs the vendored test (41 checks) against this tree's first boot.
+>
+> The rest of this page describes 0.1.0 and is kept for its decisions.
+
 `maluos-office-setup` configures an office (the kernel server). On a database server it stops: "a
 database server runs no kernel and this skill has nothing to configure on it". Until now that side was
 three commands from the handbook (edit `firstboot.yaml`, `maluctl provision --force`, `maluctl db

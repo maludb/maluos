@@ -56,6 +56,12 @@ def main():
     # the admin role
     at = q(f"SELECT rolcanlogin::text || rolcreaterole || rolcreatedb || rolbypassrls || rolsuper FROM pg_roles WHERE rolname={L.mp.ql(admin)}")
     (ok if at == "truetruetruetruefalse" else bad)(f"the admin role {admin}: logs in, creates roles and databases, is not a superuser" + ("" if at == "truetruetruetruefalse" else f" (found: {at or 'no such role'})"))
+    sup = [r for r in q("SELECT coalesce(string_agg(rolname, ',' ORDER BY rolname), '') FROM pg_roles WHERE rolsuper AND rolname <> 'postgres'").split(",") if r]
+    mine = [r for r in sup if r in L.accounts()]
+    if mine:
+        bad(f"superuser logins of this host's Linux accounts: {', '.join(mine)}. A server whose tenant has that name (maluos, by default) cannot provision here: provision.sh removes them")
+    else:
+        ok("no superuser but postgres" + (f" (and {', '.join(sup)}, not made by first boot)" if sup else "") + ": another server's tenant cannot collide with a login here")
     # TLS and the certificate
     (ok if q("SHOW ssl") == "on" else bad)("TLS is on")
     c = L.certificate(L.cert_path(st, cfg))

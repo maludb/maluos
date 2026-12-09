@@ -1,8 +1,9 @@
-"""maluctl database-setup: make this MaluOS server the database server of an office (the plugin maluos-database-setup).
+"""maluctl database-setup: make this MaluOS server the database server of an office (the plugin maluos-dbserver-setup,
+vendored from github.com/maludb/maluos-dbserver-setup).
 
   maluctl database-setup [run]          install Claude Code for you if missing (Anthropic's native installer,
                                         ~/.local/bin/claude), then start it with the plugin loaded and
-                                        /database-setup running. As the operator, not as root.
+                                        /dbserver-setup running. As the operator, not as root.
   maluctl database-setup shell          Claude Code with the plugin loaded, no skill started
   maluctl database-setup status         the state, readable, without Claude (scripts/preflight.py --human)
   maluctl database-setup check          the completion report and the verification, without Claude
@@ -13,6 +14,10 @@
   maluctl database-setup provision      first boot again for the edited configuration (scripts/provision.sh)
   maluctl database-setup verify         the path an office takes, proven on this host (scripts/verify.py)
   maluctl database-setup export [DIR]   the files for the office's operator (scripts/export.sh; /root/db-export)
+  maluctl database-setup roles [--fix]  superuser logins an earlier first boot made for this host's accounts
+                                        (scripts/roles.py; provision runs --fix)
+  maluctl database-setup connect …      the connection instructions for another server (scripts/handoff.py;
+                                        --kernel ADDRESS | --app ADDRESS, --operator NAME, --write)
 
 Without Claude, the whole setup is four commands:
 
@@ -21,12 +26,12 @@ Without Claude, the whole setup is four commands:
   maluctl database-setup verify
   maluctl database-setup export
 
-The plugin is /usr/share/maluos/claude-plugins/maluos-database-setup; its sudoers rule lets members of sudo
+The plugin is /usr/share/maluos/claude-plugins/maluos-dbserver-setup; its sudoers rule lets members of sudo
 run its scripts as root without a password.
 """
 import os, pwd, shutil, subprocess, sys
 
-ROOT = os.environ.get("MALUOS_DATABASE_SETUP_ROOT", "/usr/share/maluos/claude-plugins/maluos-database-setup")
+ROOT = os.environ.get("MALUOS_DATABASE_SETUP_ROOT", "/usr/share/maluos/claude-plugins/maluos-dbserver-setup")
 INSTALLER = "https://claude.ai/install.sh"
 PATH_MARK = "# added by maluctl database-setup: Claude Code lives in ~/.local/bin"
 
@@ -91,7 +96,7 @@ def main(args):
     if verb in ("run", "shell"):
         c = ensure_claude()
         os.environ["PATH"] = os.environ.get("PATH", "") + ":" + os.path.join(home(), ".local", "bin")
-        os.execv(c, [c, "--plugin-dir", ROOT] + ([] if verb == "shell" else [rest[0] if rest else "/database-setup"]))
+        os.execv(c, [c, "--plugin-dir", ROOT] + ([] if verb == "shell" else [rest[0] if rest else "/dbserver-setup"]))
     if verb == "status":
         return as_root([s("preflight.py"), "--human"])
     if verb == "check":
@@ -107,4 +112,8 @@ def main(args):
         return as_root([s("verify.py")])
     if verb == "export":
         return as_root([s("export.sh"), *rest])
+    if verb == "roles":
+        return as_root([s("roles.py"), *(rest or ["--check"])])
+    if verb == "connect":
+        return as_root([s("handoff.py"), *rest])
     print(__doc__); return 2

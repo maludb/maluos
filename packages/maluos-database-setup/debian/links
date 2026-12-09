@@ -1,1 +1,2 @@
-usr/share/maluos/claude-plugins/maluos-database-setup/bin/maluos-database-setup usr/bin/maluos-database-setup
+usr/share/maluos/claude-plugins/maluos-dbserver-setup/bin/maluos-dbserver-setup usr/bin/maluos-dbserver-setup
+usr/share/maluos/claude-plugins/maluos-dbserver-setup/bin/maluos-dbserver-setup usr/bin/maluos-database-setup

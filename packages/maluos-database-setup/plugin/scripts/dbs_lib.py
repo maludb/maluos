@@ -1,4 +1,4 @@
-"""Shared by the scripts of maluos-database-setup. Imported, never run.
+"""Shared by the scripts of maluos-dbserver-setup. Imported, never run.
 
 Everything the scripts know about a database server comes from first boot's own code (maluos_provision):
 the configuration file, the summary it wrote, the paths of the credential and the certificate. The
@@ -22,12 +22,14 @@ def die(msg, code=1): print(f"ERROR {msg}", file=sys.stderr); sys.exit(code)
 
 
 def need_root(argv):
-    """Re-run as root through sudo -n: the package's sudoers rule allows exactly this directory's scripts."""
+    """Re-run as root through sudo -n: the sudoers rule (bootstrap.sh's, or the package's) allows exactly this directory's scripts."""
     if os.geteuid() == 0:
         return
     me = os.path.realpath(sys.argv[0])
-    if subprocess.call(["sudo", "-n", "true"], stderr=subprocess.DEVNULL) == 0:
-        os.execvp("sudo", ["sudo", "-n", "--preserve-env=MALUOS_FIRSTBOOT_CONFIG,MALUOS_STATE_DIR,MALUOS_SECRETS_DIR,MALUOS_DB_SERVER_DIR,MALUOS_LIB,MALUCTL", me, *argv])
+    if subprocess.call(["sudo", "-n", "-l", me], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:   # the rule names the scripts, not `true`
+        keep = [v for v in ("MALUOS_FIRSTBOOT_CONFIG", "MALUOS_STATE_DIR", "MALUOS_SECRETS_DIR", "MALUOS_DB_SERVER_DIR", "MALUOS_LIB", "MALUCTL", "MALUOS_DBSERVER_SETUP_ACCOUNTS") if v in os.environ]
+        # only a test sets these; the scripts-only sudoers rule does not allow keeping the environment, so ask for it only then
+        os.execvp("sudo", ["sudo", "-n", *([f"--preserve-env={','.join(keep)}"] if keep else []), me, *argv])
     die(f"needs root: sudo {me} {' '.join(argv)}", 97)
 
 
@@ -120,7 +122,11 @@ def cluster(cfg):
 
 def sql(q, db="postgres", cfg=None):
     """One value from the local cluster as the local superuser (first boot's own psql)."""
-    mp.database_target(cfg if cfg is not None else mp.load_config())      # sets the cluster a test names
+    cfg = cfg if cfg is not None else mp.load_config()
+    mp.database_target(cfg)
+    want = block(cfg).get("cluster")                 # first boot honours it only once the role is set; the same cluster
+    if want and not block(cfg).get("host"):          # as cluster() here, also before that (a host with two clusters)
+        mp._TARGET["cluster"] = str(want)
     return mp.psql(q, db)
 
 
@@ -180,6 +186,12 @@ def resolves(name):
         return sorted({a[4][0] for a in socket.getaddrinfo(name, None, socket.AF_INET)})
     except OSError:
         return []
+
+
+def accounts():
+    """The Linux login accounts first boot gives PostgreSQL logins to (MALUOS_DBSERVER_SETUP_ACCOUNTS: a test's)."""
+    t = os.environ.get("MALUOS_DBSERVER_SETUP_ACCOUNTS")
+    return set(t.split(",")) if t else set(mp.operator_users("auto"))
 
 
 def maluctl():
