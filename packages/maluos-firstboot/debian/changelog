@@ -1,3 +1,20 @@
+maluos-firstboot (0.1.25) resolute; urgency=medium
+
+  * A database server makes no operator logins by default: with
+    `operators: auto` and `role: database-server`, first boot no longer
+    gives every Linux account a superuser login. On an ISO install that
+    login was `maluos`, the name an office's tenant takes, and the admin
+    role may not use a superuser's role, so the office's first boot stopped
+    at CREATE SCHEMA ("must be able to SET ROLE"). A list of names in
+    `operators` still makes those logins; `sudo maluctl db psql` is the
+    operator's way in, as before. Logins made by an earlier first boot are
+    left as they are.
+  * The tenant step refuses, with the reason and the fix, a tenant whose
+    role already exists and is not the admin role's to use, before it
+    grants or creates anything.
+
+ -- Edward Honour <ed@maludb.org>  Wed, 09 Dec 2026 12:00:00 +0000
+
 maluos-firstboot (0.1.24) resolute; urgency=medium
 
   * firstboot.yaml documents components.maludb-os-core.tls (an office that

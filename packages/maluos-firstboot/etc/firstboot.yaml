@@ -57,6 +57,10 @@ listener:
 # with a login shell) present at provisioning time; or a list of names.
 # On an office whose database is on another server they get no database role
 # (no superuser outside the database server): `sudo maluctl db psql` instead.
+# On a database server (role: database-server) "auto" means none, since an
+# office's tenant would take the same name as the account (`maluos`) and its
+# admin role may not use a superuser's role: `sudo maluctl db psql` there
+# too. A list of names still makes those logins; keep the tenants' names out.
 operators: auto
 
 # Components: packages that ship /usr/lib/maluos/components/<nn>-<name>.py run
