@@ -529,3 +529,47 @@ foreign role is refused with nothing granted or made. Not boot-tested.
 
 The earlier planning questions: none were left open. The kernel-side design of application servers
 (decision 4, slice 3) is written as its own note before slice 3 starts.
+
+## The engine 0.107.1 and the listener (2026-12-09; maluos-firstboot 0.1.26)
+
+The engine packages move from 0.106.0-1 to 0.107.1-2 (`vendor/maludb`; maludb-core-26's security review:
+its `CHANGELOG.md`). Three things follow here.
+
+**The listener of a database server is local to it.** Decision 6 said the MC2DB listener moves with the
+data and that the office's agents reach it at `listener.url`. That only ever worked because
+`maludb-mc2dbd` 0.1.0 bound every interface whatever `HOST` said, with a bearer token over plain HTTP.
+From 0.1.1 it binds the address it is given. The owner's decision (2026-12-09): a database server is
+reached only through the application servers, so its listener is not opened to the network.
+
+- On `role: database-server` the listener listens on 127.0.0.1 whatever `listener.host` says.
+- `maluctl db export` writes no `listener-token.txt` and no `listener:` block.
+- An office whose data is on a database server runs no listener (as before) and ignores a `listener.url`
+  left in its configuration. Its agents therefore have no MC2DB endpoint: the gateway, the vault and the
+  memory face are unaffected (they speak PostgreSQL). **Open:** whether such an office should run a
+  listener of its own against the remote database (a role on the database server made by the admin role,
+  a password and TLS in `PG_CONNINFO`). Not built.
+
+**The listener's role does not hold the key material.** `grant_listener()` ends with the REVOKEs of
+maludb-bootstrap: no access to `malu$secret_master_key`, `malu$auth_pepper`, `malu$jwt_signing_key` or
+to the functions that return the first two.
+
+**`sudo maluctl db upgrade [--check]`.** A package upgrade replaces files; a database keeps its
+extension version until `ALTER EXTENSION maludb_core UPDATE`, and a tenant schema its views until
+`enable_memory_schema`. The command does both for every database of the host's own cluster, the template
+included (so databases copied from it later start current), each schema rebuilt as its owner. It runs
+where the cluster is: on the database server for an estate's data, and it is refused from an office that
+reaches its data as the admin role. `--check` reports and exits 1 when something is behind. Since 0.107.1
+`enable_memory_schema` refuses to drop views a tenant built on the engine's views; the command reports
+that schema as failed and goes on.
+
+After upgrading the packages on an installed server:
+
+```bash
+sudo apt update && sudo apt upgrade
+sudo maluctl db upgrade          # on a database server, or on a single host with its own PostgreSQL
+sudo maluctl provision --force   # re-applies the listener's address and grants
+```
+
+Proven by `tests/dbserver-local-test.sh` (47 checks: a database left at 0.106.0 with an enabled schema is
+brought to 0.107.1, the refusal from the office, the listener role's privileges, the export). The boot
+test checks the listener's address, the role's privileges and `--check` on a fresh image.

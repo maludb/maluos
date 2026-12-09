@@ -8,5 +8,5 @@ after building a new maludb-core-26 release; both local publishing
 
 | Package | Version |
 |---|---|
-| postgresql-18-maludb-core | 0.106.0-1 |
-| maludb-mc2dbd | 0.106.0-1 |
+| postgresql-18-maludb-core | 0.107.1-2 |
+| maludb-mc2dbd | 0.107.1-2 |

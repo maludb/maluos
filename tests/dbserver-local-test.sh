@@ -263,6 +263,45 @@ check "the application server's vault logs in to its own database with its own p
 check "and reads nothing of the office's vault" \
   "VP maluos-vault-app_1 $W/app/vault-pg.password maludb 'select count(*) from maluos.vault_secret' | grep -qi 'permission denied'"
 
+echo "== the engine upgraded on the database server (maluctl db upgrade; maludb-core-26 0.107.1)"
+WANT=$(sed -n "s/^default_version *= *'\(.*\)'.*/\1/p" /usr/share/postgresql/18/extension/maludb_core.control)
+MCTL() { sudo env $1 MALUCTL_PLUGIN_DIR=/nonexistent python3 -c "import sys; sys.argv=['maluctl']+sys.argv[1:]; sys.path.insert(0,'$W/lib'); exec(open('$W/lib/maluctl').read().replace('sys.path.insert(0, \"/usr/lib/maluos\")',''))" "${@:2}"; }
+MCTL "$SRV" db upgrade --check > "$W/srv/up0.log" 2>&1; rc=$?
+check "--check on a current server: every database and its schemas at $WANT, the template included, exit 0" \
+  "[ $rc = 0 ] && grep -q \"engine packages on this host: maludb_core $WANT\" $W/srv/up0.log && grep -q \"ok   maludb: $WANT  schemas: maluos=$WANT\" $W/srv/up0.log && grep -q \"ok   maludb_template: $WANT\" $W/srv/up0.log && ! grep -q 'old \|FAIL' $W/srv/up0.log"
+# a database left behind by a package upgrade: the engine one version back, a tenant schema enabled at that version
+if [ -f /usr/share/postgresql/18/extension/maludb_core--0.106.0--0.107.0.sql ] && [ "$WANT" != 0.106.0 ]; then
+  PSQL -c "CREATE DATABASE old_office" >/dev/null
+  PSQL -d old_office -c "SET client_min_messages = warning; CREATE EXTENSION maludb_core VERSION '0.106.0' CASCADE" >/dev/null 2>&1
+  PSQL -d old_office -c "CREATE ROLE old_tenant LOGIN; GRANT maludb_user TO old_tenant; CREATE SCHEMA old_tenant AUTHORIZATION old_tenant" >/dev/null
+  PSQL -d old_office -c "SET client_min_messages = warning; SET ROLE old_tenant; SET search_path TO old_tenant, maludb_core, public; SELECT count(*) FROM maludb_core.enable_memory_schema()" >/dev/null 2>&1
+  check "the fixture: old_office at 0.106.0 with a schema enabled at 0.106.0" "[ \"\$(PSQL -d old_office -c \"select extversion || '/' || (select enabled_version from maludb_core.\\\"malu\\\$enabled_schema\\\" where schema_name='old_tenant') from pg_extension where extname='maludb_core'\")\" = 0.106.0/0.106.0 ]"
+  MCTL "$SRV" db upgrade --check > "$W/srv/up1.log" 2>&1; rc=$?
+  check "--check names the database that is behind and exits 1; nothing changed" \
+    "[ $rc = 1 ] && grep -q 'old  old_office: 0.106.0  schemas: old_tenant=0.106.0' $W/srv/up1.log && grep -q 'behind: run' $W/srv/up1.log && [ \"\$(PSQL -d old_office -c \"select extversion from pg_extension where extname='maludb_core'\")\" = 0.106.0 ]"
+  MCTL "$SRV" db upgrade > "$W/srv/up2.log" 2>&1; rc=$?
+  check "maluctl db upgrade: the extension updated, the tenant's views rebuilt as their owner, exit 0" \
+    "[ $rc = 0 ] && grep -q \"ok   old_office: 0.106.0 -> $WANT  schemas: old_tenant=$WANT\" $W/srv/up2.log && [ \"\$(PSQL -d old_office -c \"select extversion || '/' || (select enabled_version from maludb_core.\\\"malu\\\$enabled_schema\\\" where schema_name='old_tenant') from pg_extension where extname='maludb_core'\")\" = $WANT/$WANT ]"
+  check "the office's data and its admin's reach are as before (not a superuser, the tenant's rows readable)" \
+    "[ \"\$(sudo env $OFF MALUCTL_PLUGIN_DIR=/nonexistent python3 $W/lib/maluctl db psql maludb -XAtc \"select current_user || current_setting('is_superuser')\")\" = maluos_adminoff ]"
+  MCTL "$SRV" db upgrade > "$W/srv/up3.log" 2>&1; rc=$?
+  check "a second run changes nothing" "[ $rc = 0 ] && ! grep -q ' -> ' $W/srv/up3.log"
+else
+  echo "  note: no 0.106.0 -> 0.107.0 update script installed here; the upgrade of an old database is not exercised"
+fi
+MCTL "$OFF" db upgrade > "$W/off/up.log" 2>&1; rc=$?
+check "from the office it is refused: the engine belongs to the database server's superuser" "[ $rc = 1 ] && grep -q 'run .sudo maluctl db upgrade. there' $W/off/up.log"
+
+echo "== the listener's role does not hold the key material (maludb-core-26 0.107.1)"
+sudo env $SRV python3 -c "
+import maluos_provision as mp
+mp.load_config(); mp._TARGET['cluster'] = '18/$CL'; mp._TARGET['v'] = None
+mp.ensure_role('test-listener', 'LOGIN'); mp.grant_listener('maludb', 'test-listener')" > "$W/srv/grant.log" 2>&1
+check "grant_listener: the engine's tables readable, the master key, the pepper and the signing keys not, their helper functions not" \
+  "[ \"\$(PSQL -d maludb -c \"select has_table_privilege('test-listener', 'maludb_core.\\\"malu\\\$mc2db_tool\\\"', 'SELECT') || '|' || has_table_privilege('test-listener', 'maludb_core.\\\"malu\\\$secret_master_key\\\"', 'SELECT') || '|' || has_table_privilege('test-listener', 'maludb_core.\\\"malu\\\$auth_pepper\\\"', 'SELECT') || '|' || has_table_privilege('test-listener', 'maludb_core.\\\"malu\\\$jwt_signing_key\\\"', 'SELECT') || '|' || has_function_privilege('test-listener', 'maludb_core.__auth_pepper()', 'EXECUTE')\")\" = 'true|false|false|false|false' ]"
+check "the export hands over no listener token and no listener block (a database server is reached through the application servers)" \
+  "sudo env $SRV MALUCTL_PLUGIN_DIR=/nonexistent python3 $W/lib/maluctl db export $W/export2 >/dev/null 2>&1; sudo test -f $W/export2/db-admin.txt && ! sudo test -e $W/export2/listener-token.txt && ! sudo grep -q '^listener:' $W/export2/database-server.yaml"
+
 echo
 [ "${KEEP:-0}" = 1 ] || cleanup
 echo "$n checks, $fail failed"

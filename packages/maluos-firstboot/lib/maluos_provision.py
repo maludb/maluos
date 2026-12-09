@@ -289,6 +289,80 @@ def ensure_database(db):
     return psql("SELECT extversion FROM pg_extension WHERE extname='maludb_core'", db)
 
 
+def engine_default_version():
+    """The engine version this host's packages install (the control file), or None when the engine is not here."""
+    r = subprocess.run(["pg_config", "--sharedir"], capture_output=True, text=True)
+    for d in ([r.stdout.strip()] if r.returncode == 0 and r.stdout.strip() else []) + ["/usr/share/postgresql/18"]:
+        p = os.path.join(d, "extension", "maludb_core.control")
+        if os.path.exists(p):
+            m = re.search(r"^default_version\s*=\s*'([^']+)'", open(p).read(), re.M)
+            if m:
+                return m.group(1)
+    return None
+
+
+def upgrade_engine(check_only=False):
+    """`maluctl db upgrade`: bring every database of THIS host's cluster to the engine version its packages
+    install. A package upgrade replaces files; each database keeps its extension version until ALTER EXTENSION
+    UPDATE, and each tenant schema its views until enable_memory_schema (maludb-core-26's README, "Upgrade").
+    The extension belongs to a superuser, so this runs where the cluster is: on the database server for an
+    estate's data, never from an office through the admin role. The template is updated too, so databases made
+    from it later start current. Returns a list of {database, was, now, schemas, error}."""
+    if database_target():
+        raise RuntimeError("the data is on a database server: run `sudo maluctl db upgrade` there (the engine "
+                           "belongs to its superuser; this host reaches it as the admin role)")
+    want = engine_default_version()
+    if not want:
+        raise RuntimeError("the MaluDB engine is not installed on this host (no maludb_core.control)")
+    out = []
+    dbs = [d for d in psql("SELECT datname FROM pg_database WHERE datname NOT IN ('template0','template1','postgres') ORDER BY datname").splitlines() if d]
+    for db in dbs:
+        locked = psql(f"SELECT NOT datallowconn FROM pg_database WHERE datname={ql(db)}") == "t"
+        row = {"database": db, "was": None, "now": None, "schemas": [], "error": None}
+        try:
+            if locked:
+                psql(f"ALTER DATABASE {qi(db)} ALLOW_CONNECTIONS true")
+            was = psql("SELECT extversion FROM pg_extension WHERE extname='maludb_core'", db)
+            if not was:
+                continue
+            row["was"] = row["now"] = was
+            out.append(row)
+            if check_only:
+                row["schemas"] = [x for x in psql(
+                    'SELECT schema_name || \'=\' || coalesce(enabled_version, \'?\') FROM maludb_core."malu$enabled_schema" ORDER BY 1', db).splitlines() if x]
+                continue
+            if was != want:
+                psql(f"ALTER EXTENSION maludb_core UPDATE TO {ql(want)}", db)
+                row["now"] = psql("SELECT extversion FROM pg_extension WHERE extname='maludb_core'", db)
+                log(f"engine: {db} {was} -> {row['now']}")
+            # the tenant views are not extension members: each enabled schema is rebuilt, as its owner
+            for line in psql('SELECT schema_name || \'|\' || coalesce(enabled_version, \'\') || \'|\' || '
+                             '(SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = schema_name) '
+                             'FROM maludb_core."malu$enabled_schema" ORDER BY 1', db).splitlines():
+                sch, ev, owner = (line.split("|") + ["", ""])[:3]
+                if not sch:
+                    continue
+                if ev == row["now"]:
+                    row["schemas"].append(f"{sch}={ev}"); continue
+                try:
+                    psql(f"SET ROLE {owner}; SET search_path TO {qi(sch)}, maludb_core, public; "
+                         f"SELECT count(*) FROM maludb_core.enable_memory_schema({ql(sch)});", db)
+                    row["schemas"].append(f"{sch}={row['now']}")
+                    log(f"engine: {db} schema {sch} rebuilt for {row['now']}")
+                except RuntimeError as e:
+                    msg = str(e).splitlines()[0][:300]
+                    row["schemas"].append(f"{sch}=FAILED")
+                    row["error"] = (row["error"] + "; " if row["error"] else "") + f"schema {sch}: {msg}"
+        except RuntimeError as e:
+            row["error"] = str(e).splitlines()[0][:300]
+            if row not in out:
+                out.append(row)
+        finally:
+            if locked:
+                psql(f"ALTER DATABASE {qi(db)} ALLOW_CONNECTIONS false", check=False)
+    return want, out
+
+
 def ensure_role(name, *attrs):
     if not exists(f"SELECT 1 FROM pg_roles WHERE rolname={ql(name)}"):
         psql(f"CREATE ROLE {qi(name)} {' '.join(attrs)}")
@@ -345,6 +419,19 @@ DO $$ BEGIN
     EXECUTE format('ALTER ROLE %I BYPASSRLS', {ql(role)});
   END IF;
 END $$;
+-- The blanket grants above are what the engine's own tools need; the role that faces the network does not get
+-- the key material with them (maludb-core-26 0.107.1): the secret store's master key, the token pepper, the JWT
+-- signing keys, or the helper functions that return the first two. Verification runs with its owner's rights.
+REVOKE ALL ON maludb_core."malu$secret_master_key", maludb_core."malu$auth_pepper", maludb_core."malu$jwt_signing_key" FROM {r};
+DO $$
+DECLARE f text;
+BEGIN
+  FOREACH f IN ARRAY ARRAY['__secret_master_key()', '__secret_master_key_passphrase()', '__auth_pepper()'] LOOP
+    IF pg_catalog.to_regprocedure('maludb_core.' || f) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON FUNCTION maludb_core.%s FROM %I', f, {ql(role)});
+    END IF;
+  END LOOP;
+END $$;
 """, db)
 
 
@@ -368,8 +455,19 @@ def set_env(lines, key, value):
     return out
 
 
-def ensure_listener(cfg, db):
-    lc = cfg["listener"]
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def ensure_listener(cfg, db, loopback_only=False):
+    """The engine's MCP listener on this host. loopback_only (a database server): it listens on 127.0.0.1 whatever
+    listener.host says. A database server is reached only through the application servers (the owner, 2026-12-09),
+    and since maludb-mc2dbd 0.1.1 the listener really binds the address it is given (before, it bound every
+    interface whatever HOST said, which is the only reason a remote listener.url ever answered)."""
+    lc = dict(cfg["listener"])
+    if loopback_only and str(lc.get("host") or "127.0.0.1") not in LOOPBACK:
+        log(f"listener: listener.host {lc.get('host')} ignored on a database server; it listens on 127.0.0.1 only "
+            "(a database server is reached through the application servers)")
+        lc["host"] = "127.0.0.1"
     if not lc.get("enabled", True):
         log("listener disabled by configuration"); return None, None
     if not os.path.exists(f"/usr/lib/systemd/system/{LISTENER_UNIT}") and not os.path.exists(f"/etc/systemd/system/{LISTENER_UNIT}"):
@@ -655,7 +753,7 @@ def provision_database_server(cfg):
     log(f"provisioning a database server: database={db}")
     wait_for_postgres()
     version = ensure_database(db)
-    url, listener_user = ensure_listener(cfg, db)
+    url, listener_user = ensure_listener(cfg, db, loopback_only=True)
     ops = operator_users(cfg.get("operators", "auto"), database_server=True)
     for u in ops:
         ensure_role(u, "LOGIN", "SUPERUSER", "CREATEDB")
@@ -893,20 +991,21 @@ def provision(force=False):
     if not target:
         ensure_monitor()
     if target:
-        # the listener is the engine's own face and stays with the data (decision 6): this host runs none; the
-        # tools this host registers are granted to the database server's listener role when it has one
+        # the listener is the engine's own face and stays with the data (decision 6): this host runs none. Since
+        # 2026-12-09 the database server's listener is loopback only (it is reached through the application
+        # servers, never directly), so there is no listener.url for this host to use: a url left in the
+        # configuration by an older `maluctl db export` is ignored, with its token. The tools this host registers
+        # are still granted to the database server's listener role when it has one.
         lu = "maludb-mc2dbd"
         lc = cfg.get("listener") or {}
-        url, listener_user = lc.get("url"), (lu if exists(f"SELECT 1 FROM pg_roles WHERE rolname={ql(lu)}") else None)
-        tok = str(lc.get("token") or "")
-        if url and tok.startswith("file:") and os.path.exists(tok[5:]):
-            # the database server's listener token (its `maluctl db export`), kept where `maluctl token` and the vault look
-            with open(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(open(tok[5:]).read().strip() + "\n")
-        elif not url and os.path.exists(TOKEN_FILE):
-            os.remove(TOKEN_FILE)       # the token of a listener this host no longer runs
+        url, listener_user = None, (lu if exists(f"SELECT 1 FROM pg_roles WHERE rolname={ql(lu)}") else None)
+        if lc.get("url"):
+            log(f"listener: listener.url {lc.get('url')} ignored; the database server's listener is not reachable from "
+                "other servers (remove listener.url and listener.token from firstboot.yaml)")
+        if os.path.exists(TOKEN_FILE):
+            os.remove(TOKEN_FILE)       # the token of a listener this host does not run or reach
         subprocess.run(["systemctl", "disable", "--now", "--quiet", LISTENER_UNIT], check=False, capture_output=True)
-        log(f"listener: on the database server ({url or 'no url in listener.url'})")
+        log("listener: none on this host (the data is on the database server, whose listener is local to it)")
     else:
         url, listener_user = ensure_listener(cfg, db)
     ops = operator_users(cfg.get("operators", "auto"))
