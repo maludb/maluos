@@ -1,11 +1,11 @@
 #!/usr/bin/make -f
-P = debian/maluos-database-setup/usr/share/maluos/claude-plugins/maluos-database-setup
+P = debian/maluos-database-setup/usr/share/maluos/claude-plugins/maluos-dbserver-setup
 %:
 	dh $@
 
 override_dh_auto_build:
 	# the sudoers rule names the installed path of the plugin's scripts
-	mkdir -p debian/sudoers.d && sed 's|@PLUGIN_ROOT@|/usr/share/maluos/claude-plugins/maluos-database-setup|' plugin/sudoers/maluos-database-setup > debian/sudoers.d/maluos-database-setup
+	mkdir -p debian/sudoers.d && sed 's|@PLUGIN_ROOT@|/usr/share/maluos/claude-plugins/maluos-dbserver-setup|' plugin/sudoers/maluos-dbserver-setup > debian/sudoers.d/maluos-database-setup
 
 override_dh_auto_clean:
 	rm -rf debian/sudoers.d
@@ -14,5 +14,5 @@ override_dh_auto_clean:
 override_dh_fixperms:
 	dh_fixperms
 	chmod 755 $(P)/scripts/*.sh $(P)/scripts/*.py $(P)/bin/*
-	chmod 644 $(P)/scripts/dbs_lib.py
+	chmod 644 $(P)/scripts/dbs_lib.py $(P)/VENDORED
 	chmod 440 debian/maluos-database-setup/etc/sudoers.d/maluos-database-setup

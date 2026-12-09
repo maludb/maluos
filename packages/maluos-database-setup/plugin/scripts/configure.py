@@ -29,8 +29,8 @@ client addresses in pg_hba, the listen address. This script only writes the conf
                     make an empty one. Refused on a host that runs the Business OS kernel. HOSTNAME is this
                     host's name, typed by the operator: the data is gone for good.
 
---apply keeps a dated copy of firstboot.yaml beside it and changes only the two keys `role` and
-`database_server`. Nothing is restarted; run provision.sh next.
+--apply keeps a dated copy of firstboot.yaml beside it and changes only the keys `role`, `database_server`
+and `operators` (set to none: see roles.py). Nothing is restarted; run provision.sh next.
 """
 import argparse, datetime, ipaddress, os, shutil, socket, subprocess, sys
 sys.dont_write_bytecode = True                                  # root runs these from a packaged directory: leave no cache there
@@ -42,11 +42,11 @@ def split(v):
     return [x.strip() for x in (v or "").replace(" ", ",").split(",") if x.strip()]
 
 
-def set_keys(text, rendered, keys=("role", "database_server")):
+def set_keys(text, rendered, keys=("role", "database_server", "operators")):
     """firstboot.yaml with the top-level keys removed and `rendered` appended; every other line kept as it is."""
     out, skip = [], False
     for line in text.splitlines():
-        if line.startswith("# written by maluos-database-setup"):
+        if line.startswith(("# written by maluos-dbserver-setup", "# written by maluos-database-setup")):
             continue
         top = line[:1] not in ("", " ", "\t", "#")
         if top:
@@ -182,8 +182,11 @@ def plan(args, raw, cfg, st):
 
 def render(new):
     import yaml
-    return ("# written by maluos-database-setup (configure.py); `maluctl database-setup configure --show` reads it back\n"
-            f"role: {L.ROLE}\n" + yaml.safe_dump({"database_server": new}, default_flow_style=False, sort_keys=False))
+    return ("# written by maluos-dbserver-setup (configure.py); `configure.py --show` reads it back\n"
+            f"role: {L.ROLE}\n"
+            "# no PostgreSQL logins for this server's Linux accounts: a superuser role named like another server's tenant\n"
+            "# (maluos, by default) blocks that server's provisioning. `sudo maluctl db psql` is the way in here.\n"
+            "operators: []\n" + yaml.safe_dump({"database_server": new}, default_flow_style=False, sort_keys=False))
 
 
 def reset_cluster(cfg):
@@ -191,10 +194,10 @@ def reset_cluster(cfg):
     ver, name, port, _ = L.cluster(cfg)
     if not ver:
         L.die("no PostgreSQL cluster found (pg_lsclusters)")
-    only = os.environ.get("MALUOS_DATABASE_SETUP_ONLY_CLUSTER")              # a test's guard: never another cluster
+    only = os.environ.get("MALUOS_DBSERVER_SETUP_ONLY_CLUSTER")              # a test's guard: never another cluster
     if only and only != f"{ver}/{name}":
         L.die(f"refusing to drop {ver}/{name}: only {only} may be dropped in this run")
-    if not os.environ.get("MALUOS_DATABASE_SETUP_NO_UNITS"):
+    if not os.environ.get("MALUOS_DBSERVER_SETUP_NO_UNITS"):
         units = list(L.SERVICES)
         rc, out, _ = L.run("systemctl", "list-units", "--plain", "--no-legend", "maluos-agent@*")
         units += [l.split()[0] for l in out.splitlines() if l.strip()]
@@ -261,13 +264,13 @@ def main():
         L.say("DONE", "the old certificate set aside; provisioning makes the new one (then export.sh again, for every server that connects)")
     old = L.read(L.mp.CONFIG) or ""
     if old:
-        keep = f"{L.mp.CONFIG}.before-database-setup-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+        keep = f"{L.mp.CONFIG}.before-dbserver-setup-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
         shutil.copy2(L.mp.CONFIG, keep)
         L.say("DONE", f"kept {keep}")
     out = set_keys(old, text)
     import yaml
     got = yaml.safe_load(out) or {}
-    if got.get("role") != L.ROLE or got.get("database_server") != new:
+    if got.get("role") != L.ROLE or got.get("database_server") != new or got.get("operators") != []:
         L.die("the file did not read back as written; nothing changed")
     tmp = L.mp.CONFIG + ".new"
     with open(tmp, "w") as f:

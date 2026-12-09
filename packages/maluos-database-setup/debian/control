@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: Edward Honour <ed@maludb.org>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.7.0
-Homepage: https://github.com/maludb/maluos
+Homepage: https://github.com/maludb/maluos-dbserver-setup
 Rules-Requires-Root: no
 
 Package: maluos-database-setup
@@ -21,11 +21,13 @@ Description: MaluOS database server setup: the PostgreSQL interview for Claude C
  verified, an admin role that is not a superuser, a database made from the
  engine's template) and hands over the files the office needs.
  .
- The plugin is installed under /usr/share/maluos/claude-plugins with a
- sudoers rule that lets members of sudo run exactly its scripts as root
- without a password (Claude Code's shell cannot answer a prompt), and the
- launcher maluos-database-setup. `maluctl database-setup` installs Claude
- Code for the operator and starts the interview; `maluctl database-setup
- configure`, `provision`, `verify` and `export` are the same steps without
- Claude. The package pulls in PostgreSQL 18, the engine and pgvector, so
- `apt install maluos-database-setup` is enough on any MaluOS server.
+ The plugin is vendored from github.com/maludb/maluos-dbserver-setup, the
+ source of truth, and installed under /usr/share/maluos/claude-plugins
+ with a sudoers rule that lets members of sudo run exactly its scripts as
+ root without a password (Claude Code's shell cannot answer a prompt), and
+ the launchers maluos-dbserver-setup and maluos-database-setup. `maluctl
+ database-setup` installs Claude Code for the operator and starts the
+ setup; `maluctl database-setup configure`, `provision`, `verify`,
+ `export`, `roles` and `connect` are the same steps without Claude. The
+ package pulls in PostgreSQL 18, the engine and pgvector, so `apt install
+ maluos-database-setup` is enough on any MaluOS server.

@@ -1,0 +1,6 @@
+repository: https://github.com/maludb/maluos-dbserver-setup
+origin: https://github.com/maludb/maluos-dbserver-setup.git
+ref: main
+commit: bee0c5a
+version: 0.1.0
+vendored: 2026-12-09
