@@ -31,7 +31,6 @@ echo "== first boot of the database server (role: database-server)"
 cat > "$W/srv/firstboot.yaml" <<EOF
 role: database-server
 database: maludb
-operators: []
 listener: {enabled: false}
 database_server:
   cluster: 18/$CL
@@ -45,6 +44,8 @@ check "the server's provisioning ran to its summary" "sudo test -f $W/srv/state/
 sudo cat "$W/srv/state/done" > "$W/srv/done.json" 2>/dev/null
 check "summary: role database-server, no tenant, the admin, the template, the fingerprint" \
   "python3 -c \"import json; d=json.load(open('$W/srv/done.json')); s=d['database_server']; assert d['role']=='database-server' and d['tenant'] is None and s['admin']=='maluos_admin' and s['template']=='maludb_template' and len(s['fingerprint'])==95 and s['port']==$PORT, d\""
+check "operators: auto makes no login on a database server (an office's tenant takes an account's name)" \
+  "python3 -c \"import json; assert json.load(open('$W/srv/done.json'))['operators']==[]\" && [ \"\$(PSQL -c \"select count(*) from pg_roles where rolsuper and rolname <> 'postgres'\")\" = 0 ]"
 check "the admin role: login, create role, create database, bypass RLS, NOT a superuser" \
   "[ \"\$(PSQL -c \"select rolcanlogin, rolcreaterole, rolcreatedb, rolbypassrls, rolsuper from pg_roles where rolname='maluos_admin'\")\" = 't|t|t|t|f' ]"
 check "it administers the engine's roles (maludb_admin, maludb_user, maludb_read with the admin option)" \
@@ -132,6 +133,18 @@ check "principals: the administrator and the operator" \
   "[ \"\$(PSQL -d maludb -c \"select count(*) from maludb_core.\\\"malu\\\$principal\\\" where principal_ref in ('human:admin','user:alice')\")\" = 2 ]"
 check "operators get no database role when the data is remote (no superuser outside the database server)" \
   "[ \"\$(PSQL -c \"select count(*) from pg_roles where rolname='alice'\")\" = 0 ] && [ \"\$(PSQL -c \"select count(*) from pg_roles where rolsuper and rolname <> 'postgres'\")\" = 0 ]"
+PSQL -c 'CREATE ROLE "taken" LOGIN SUPERUSER' >/dev/null
+sudo env $OFF python3 - > "$W/off/clash.log" 2>&1 <<'PY'
+import maluos_provision as mp
+cfg = mp.load_config(); mp.prepare_remote(mp.database_target(cfg))
+try:
+    mp.ensure_tenant("maludb", "taken"); print("CLASH passed")
+except RuntimeError as e:
+    print("CLASH refused:", e)
+PY
+check "a tenant whose name is a role the admin may not use: refused with the reason, before anything is granted or made" \
+  "grep -q '^CLASH refused: the tenant.s role taken already exists on the database server localhost and maluos_admin may not use it' $W/off/clash.log && [ \"\$(PSQL -d maludb -c \"select (select count(*) from pg_namespace where nspname='taken') + (select count(*) from pg_auth_members a join pg_roles m on m.oid=a.member where m.rolname='taken')\")\" = 0 ]"
+PSQL -c 'DROP ROLE "taken"' >/dev/null
 check "the vault's, the gateway's and the memory face's roles and tables" \
   "[ \"\$(PSQL -c \"select count(*) from pg_roles where rolname in ('maluos-vault','maluos-gateway','maluos-memory')\")\" = 3 ] && [ \"\$(PSQL -d maludb -c \"select count(*) from pg_tables where schemaname='maluos' and tablename in ('maluos_secret','maluos_ledger','maluos_backend','maluos_token')\")\" = 4 ]"
 check "the gateway's role bypasses RLS (granted by the admin role, which may)" "[ \"\$(PSQL -c \"select rolbypassrls from pg_roles where rolname='maluos-gateway'\")\" = t ]"

@@ -477,6 +477,37 @@ for the owner).
    node kind, `proxy-config.sh` with an upstream per name, the boot test with
    three VMs.
 
+## The operators of a database server (2026-12-09)
+
+Found on the first two-machine run of the setup repositories
+(`maludb/maluos-dbserver-setup`, `maludb/maluos-appserver-setup`): both
+machines installed from the ISO, both with the account `maluos`. The
+database server's first boot gave that account a peer superuser login
+(decision 3: "the database server keeps peer logins for its own
+operators"), and the office's first boot then stopped at
+`CREATE SCHEMA "maluos" AUTHORIZATION "maluos"` with `must be able to SET
+ROLE "maluos"`: its tenant has the same name by default, `ensure_role()`
+took the existing role as the tenant's, and the admin role holds no
+membership in a role it did not create (and must not in a superuser's).
+
+The owner's decision (2026-12-09), amending decisions 3 and 6, in
+maluos-firstboot 0.1.25:
+
+- On a database server `operators: auto` means none. The operator reaches
+  the cluster with `sudo maluctl db psql`, as `postgres`, as on an office.
+  A list of names in `operators` still makes peer superuser logins there;
+  first boot warns when one of them is the default tenant name.
+- `ensure_tenant()` refuses a tenant whose role exists and is not the admin
+  role's to use (`pg_has_role(current_user, tenant, 'SET')`), naming the
+  role, the server and the fix, before the grant and the schema.
+- First boot does not drop a login an earlier version made: a database
+  server set up before 0.1.25 keeps it until it is dropped by hand
+  (`DROP ROLE`) or by `maluos-dbserver-setup` (its `roles.py --fix`).
+
+Tested in `tests/dbserver-local-test.sh` (37 checks): the server's summary
+has no operators and no superuser but `postgres`; a tenant named like a
+foreign role is refused with nothing granted or made. Not boot-tested.
+
 ## Open questions
 
 1. **The office on the overlay after its first boot** (difference 1):

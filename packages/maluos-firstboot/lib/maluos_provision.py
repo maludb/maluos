@@ -421,7 +421,17 @@ def ensure_listener(cfg, db):
 
 
 def ensure_tenant(db, tenant):
-    ensure_role(tenant, "LOGIN")
+    if not ensure_role(tenant, "LOGIN") and psql(f"SELECT pg_has_role(current_user, {ql(tenant)}, 'SET')") != "t":
+        # A role of that name was already there and is not ours to use: on a database server, typically the
+        # login of one of its own accounts. Say so here, not as CREATE SCHEMA's "must be able to SET ROLE".
+        t = database_target()
+        raise RuntimeError(
+            f"the tenant's role {tenant} already exists on the database server"
+            + (f" {t['host']}" if t else "") + f" and {t['admin'] if t else 'this role'} may not use it"
+            f" (it was not made by this office). On the database server, see whose it is with"
+            f" `sudo maluctl db psql -c '\\du {tenant}'`; if it is the login of a Linux account there, drop it"
+            f" (`DROP ROLE`), or give this office another tenant.name in /etc/maluos/firstboot.yaml."
+            f" Do not grant it to the admin role: no superuser outside the database server.")
     psql(f"GRANT maludb_user TO {qi(tenant)}", db)
     if not exists(f"SELECT 1 FROM pg_namespace WHERE nspname={ql(tenant)}", db):
         psql(f"CREATE SCHEMA {qi(tenant)} AUTHORIZATION {qi(tenant)}", db)
@@ -441,8 +451,14 @@ def ensure_principal(db, tenant, p):
     log(f"principal {ref} ({kind}) ready in tenant {tenant}, home scope {home}")
 
 
-def operator_users(spec):
+def operator_users(spec, database_server=False):
+    """The accounts first boot treats as operators. "auto": every human account of the host, except on a
+    database server, where it means none: a superuser login named after an account (`maluos`, on an ISO install)
+    is the name an office's tenant takes, and the admin role may not use a superuser's role. There the operator
+    reaches the cluster with `sudo maluctl db psql`; a list of names still makes those logins."""
     if spec == "auto":
+        if database_server:
+            return []
         return [u.pw_name for u in pwd.getpwall()
                 if 1000 <= u.pw_uid < 60000 and not u.pw_shell.endswith(("nologin", "false"))]
     return list(spec or [])
@@ -640,9 +656,13 @@ def provision_database_server(cfg):
     wait_for_postgres()
     version = ensure_database(db)
     url, listener_user = ensure_listener(cfg, db)
-    ops = operator_users(cfg.get("operators", "auto"))
+    ops = operator_users(cfg.get("operators", "auto"), database_server=True)
     for u in ops:
         ensure_role(u, "LOGIN", "SUPERUSER", "CREATEDB")
+    held = [u for u in ops if u == cfg.get("tenant", {}).get("name")] if ops else []
+    if ops:
+        log(f"operator logins (superuser, by name in firstboot.yaml): {', '.join(ops)}"
+            + (f"; warning: {', '.join(held)} is also the default tenant name, which an office then cannot use" if held else ""))
     ds = ensure_database_server(cfg, db)
     ensure_monitor()
     os.makedirs(STATE_DIR, exist_ok=True)
